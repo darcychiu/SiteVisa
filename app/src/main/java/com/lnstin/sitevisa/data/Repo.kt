@@ -35,10 +35,16 @@ object Repo {
             photoDir = File(appCtx.filesDir, "photos").apply { mkdirs() }
             prefs = appCtx.getSharedPreferences("repo", Context.MODE_PRIVATE)
             data = load()
+            var needSave = false
+            if (data.presetVersion < Dict.PRESET_VERSION) {
+                data = data.copy(presetVersion = Dict.PRESET_VERSION)
+                needSave = true
+            }
             if (data.projects.isEmpty()) {
                 data = data.copy(projects = listOf(Project(name = Dict.DEFAULT_PROJECT)))
-                save()
+                needSave = true
             }
+            if (needSave) save()
             initialized = true
         }
         recoverPendingCapture()
@@ -51,6 +57,20 @@ object Repo {
             val d = gson.fromJson(dataFile.readText(), AppData::class.java) ?: AppData()
             val vTypes = d.visaTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
             val pTypes = d.photoTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            val rawDiseases = d.diseasesByVisaType ?: emptyMap()
+            val mergedVisaTypes = if (d.presetVersion < Dict.PRESET_VERSION) {
+                (vTypes + Dict.defaultVisaTypes).distinct()
+            } else {
+                vTypes.ifEmpty { Dict.defaultVisaTypes }
+            }
+            val mergedDiseases = if (d.presetVersion < Dict.PRESET_VERSION) {
+                rawDiseases.mapValues { (vt, list) ->
+                    val extra = Dict.defaultDiseasesFor(vt)
+                    if (extra.isEmpty()) list else (list + extra).distinct()
+                }
+            } else {
+                rawDiseases
+            }
             val rawRecords = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r }
             val rawSections = (d.sections ?: emptyList()).map { s ->
                 val vt = s.visaType.orEmpty()
@@ -66,11 +86,12 @@ object Repo {
                 }
             }
             AppData(
+                presetVersion = d.presetVersion,
                 projects = d.projects ?: emptyList(),
                 sections = rawSections,
                 records = rawRecords,
-                visaTypes = if (vTypes.isEmpty()) Dict.defaultVisaTypes else vTypes,
-                diseasesByVisaType = d.diseasesByVisaType ?: emptyMap(),
+                visaTypes = mergedVisaTypes,
+                diseasesByVisaType = mergedDiseases,
                 diseaseSpecs = d.diseaseSpecs ?: emptyMap(),
                 photoTypes = if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes,
                 methodsByDisease = d.methodsByDisease ?: emptyMap(),
@@ -187,8 +208,7 @@ object Repo {
             } else {
                 (cur + n).distinct()
             }
-            val oldDiseases = d.diseasesByVisaType[oldName]
-                ?: if (oldName == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val oldDiseases = d.diseasesByVisaType[oldName] ?: Dict.defaultDiseasesFor(oldName)
             val existingNew = d.diseasesByVisaType[n].orEmpty()
             val mergedDiseases = (existingNew + oldDiseases).distinct()
             val nextMap = (d.diseasesByVisaType - oldName) + (n to mergedDiseases)
@@ -216,8 +236,7 @@ object Repo {
 
     // ---------------- 病害类型与计量单位 ----------------
     fun diseasesFor(visaType: String): List<String> =
-        data.diseasesByVisaType[visaType]
-            ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+        data.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
 
     fun diseasesForSection(sectionId: String, visaType: String): List<String> {
         val fromRecords = data.records
@@ -241,8 +260,7 @@ object Repo {
             unit = unit.trim().ifEmpty { "㎡" },
         )
         update { d ->
-            val cur = d.diseasesByVisaType[visaType]
-                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
             val nextList = if (n in cur) cur else cur + n
             d.copy(
                 diseasesByVisaType = d.diseasesByVisaType + (visaType to nextList),
@@ -259,8 +277,7 @@ object Repo {
             unit = unit.trim().ifEmpty { "㎡" },
         )
         update { d ->
-            val cur = d.diseasesByVisaType[visaType]
-                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
             val nextList = if (oldName in cur) {
                 cur.map { if (it == oldName) n else it }.distinct()
             } else {
@@ -292,8 +309,7 @@ object Repo {
 
     fun deleteDiseaseType(visaType: String, name: String) {
         update { d ->
-            val cur = d.diseasesByVisaType[visaType]
-                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
             d.copy(diseasesByVisaType = d.diseasesByVisaType + (visaType to cur.filter { it != name }))
         }
     }
