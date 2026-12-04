@@ -48,20 +48,32 @@ data class Record(
         chainage.isBlank() && quantity.isBlank() && method.isBlank() && remark.isBlank() && photos.isEmpty()
 }
 
+data class GpsCalibration(
+    val dx: Double = 0.0,
+    val dy: Double = 0.0,
+    val refChainage: String = "",
+    val refOffset: Double = 0.0,
+    val calibratedAt: Long = 0L,
+)
+
 data class AppData(
     val projects: List<Project> = emptyList(),
     val sections: List<Section> = emptyList(),
     val records: List<Record> = emptyList(),
+    val photoTypes: List<String> = Dict.defaultPhotoTypes,
+    val methodsByDisease: Map<String, List<String>> = emptyMap(),
+    val gpsCalibrations: Map<String, GpsCalibration> = emptyMap(),
 )
 
-/** 字典：签证类型 / 病害类型 / 照片类型等 */
+/** 字典：签证类型 / 病害类型 / 默认照片类型与处置方式 */
 object Dict {
     const val DEFAULT_PROJECT = "S36亭枫高速公路长周期综合养护工程（2025-2033年）"
 
     val directions = listOf("上行", "下行")
     val visaTypes = listOf("路面病害处置")
     val diseaseTypes = listOf("路面裂缝", "坑槽", "龟裂/网裂", "车辙", "沉陷")
-    val photoTypes = listOf("铣刨前", "铣刨后", "处置")
+    val corePhotoTypes = listOf("铣刨前", "铣刨后", "处置")
+    val defaultPhotoTypes = listOf("铣刨前", "铣刨后", "处置", "举牌确认", "其他")
 
     fun unitOf(disease: String): String = when (disease) {
         "路面裂缝", "车辙" -> "m"
@@ -74,7 +86,7 @@ object Dict {
         else -> "面积"
     }
 
-    fun methods(disease: String): List<String> = when (disease) {
+    fun defaultMethods(disease: String): List<String> = when (disease) {
         "路面裂缝" -> listOf("灌缝", "贴缝", "开槽灌缝", "铣刨加铺")
         "坑槽" -> listOf("挖补", "铣刨加铺", "冷补")
         "龟裂/网裂" -> listOf("铣刨加铺", "挖补", "贴缝")

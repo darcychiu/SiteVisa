@@ -1,7 +1,8 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.lnstin.sitevisa.ui
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -13,11 +14,14 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -34,6 +38,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -53,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,12 +87,16 @@ import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
 import com.lnstin.sitevisa.util.Chainage
+import com.lnstin.sitevisa.util.LocationHelper
+import com.lnstin.sitevisa.util.S36Alignment
 import com.lnstin.sitevisa.util.fmtNum
 import com.lnstin.sitevisa.util.fmtTime
 import com.lnstin.sitevisa.util.totalQuantity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.abs
 
 // ======================= 记录列表 + 生成 Word =======================
 @Composable
@@ -186,6 +198,11 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
 
 @Composable
 private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () -> Unit) {
+    val allTypes = Repo.photoTypes()
+    val extraTypes = (allTypes + r.photos.map { it.type })
+        .distinct()
+        .filter { it !in Dict.corePhotoTypes && r.photos.any { p -> p.type == it } }
+
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -204,8 +221,11 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
                     r.method,
                 ).filter { it.isNotBlank() }.joinToString(" · ")
                 if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Dict.photoTypes.forEach { t ->
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Dict.corePhotoTypes.forEach { t ->
                         val n = r.photos.count { it.type == t }
                         Text(
                             "$t $n",
@@ -213,28 +233,15 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
                             color = if (n == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    extraTypes.forEach { t ->
+                        val n = r.photos.count { it.type == t }
+                        Text("$t $n", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除") }
         }
     }
-}
-
-@Composable
-private fun ExportResultDialog(r: ExportResult, onDismiss: () -> Unit) {
-    val ctx = LocalContext.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Word 已生成") },
-        text = { Text("共 ${r.count} 条记录，已保存到：\n${r.savedLocation}") },
-        confirmButton = { TextButton(onClick = { DocxExporter.share(ctx, r.file) }) { Text("分享") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { DocxExporter.open(ctx, r.file) }) { Text("打开") }
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        },
-    )
 }
 
 // ======================= 新建 / 编辑记录 =======================
@@ -250,22 +257,84 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val photoTypes = Repo.photoTypes()
+    val methods = Repo.methodsFor(disease)
+
     var chainage by remember(recordId) { mutableStateOf(record.chainage) }
     var quantity by remember(recordId) { mutableStateOf(record.quantity) }
     var method by remember(recordId) { mutableStateOf(record.method) }
     var remark by remember(recordId) { mutableStateOf(record.remark) }
     var chainageError by remember(recordId) { mutableStateOf(false) }
+
     var showAdd by remember { mutableStateOf(false) }
-    var viewing by remember { mutableStateOf<Photo?>(null) }
+    var managingPhotoTypes by remember { mutableStateOf(false) }
+    var addingMethod by remember { mutableStateOf(false) }
+    var managingMethods by remember { mutableStateOf(false) }
+    var viewingPhotoId by remember { mutableStateOf<String?>(null) }
     var deletingPhoto by remember { mutableStateOf<Photo?>(null) }
     var importing by remember { mutableStateOf(false) }
-    var galleryType by rememberSaveable { mutableStateOf(Dict.photoTypes[0]) }
+    var galleryType by rememberSaveable { mutableStateOf(photoTypes.first()) }
+
+    var locating by remember { mutableStateOf(false) }
+    var cancelLocate by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var gpsBanner by remember(recordId) { mutableStateOf<String?>(null) }
+    var gpsWarning by remember(recordId) { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelLocate?.invoke() }
+    }
 
     val exit: () -> Unit = {
         if (Repo.record(recordId)?.isBlank() == true) Repo.deleteRecord(recordId)
         nav.back()
     }
     BackHandler { exit() }
+
+    fun startGpsLocate() {
+        val cal = section?.let { Repo.calibrationOf(it.projectId) }
+        locating = true
+        cancelLocate = LocationHelper.requestOnce(
+            ctx,
+            onResult = { loc ->
+                locating = false
+                cancelLocate = null
+                val res = S36Alignment.project(loc.latitude, loc.longitude, cal)
+                val metersStr = String.format(Locale.US, "%.1f", res.chainageMeters)
+                chainage = metersStr
+                chainageError = false
+                Repo.updateRecord(recordId) { it.copy(chainage = metersStr, direction = res.direction) }
+
+                val formatted = Chainage.parse(metersStr)?.let { Chainage.format(it) } ?: metersStr
+                val offStr = if (res.offsetMeters >= 0.0) {
+                    "右偏 ${fmtNum(abs(res.offsetMeters))}m"
+                } else {
+                    "左偏 ${fmtNum(abs(res.offsetMeters))}m"
+                }
+                val note = when {
+                    res.outOfLine -> "\n注意：当前距 S36 线路中线超过 50m，请核对位置"
+                    cal == null -> "\n提示：当前未校准，可在段落页右上角做一次现场单点校准"
+                    else -> ""
+                }
+                gpsWarning = res.outOfLine
+                gpsBanner = "GPS：${res.direction} $formatted · $offStr · 精度 ±${fmtNum(loc.accuracy.toDouble())}m$note"
+            },
+            onError = { err ->
+                locating = false
+                cancelLocate = null
+                Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+            },
+        )
+    }
+
+    val locPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            startGpsLocate()
+        } else {
+            Toast.makeText(ctx, "未授予位置权限，无法自动获取桩号", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         Repo.finishCapture(ok)
@@ -289,7 +358,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             return
         }
         val r = Repo.record(recordId) ?: return
-        val missing = Dict.photoTypes.filter { t -> r.photos.none { it.type == t } }
+        val missing = Dict.corePhotoTypes.filter { t -> r.photos.none { it.type == t } }
         if (missing.isNotEmpty()) {
             Toast.makeText(ctx, "已保存。提示：缺少「${missing.joinToString("、")}」照片", Toast.LENGTH_SHORT).show()
         }
@@ -303,6 +372,9 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
 
     val parsed = Chainage.parse(chainage)
     val outOfRange = parsed != null && section != null && !Chainage.inSection(parsed, section)
+    val displayPhotoTypes = remember(photoTypes, record.photos) {
+        (photoTypes + record.photos.map { it.type }).distinct()
+    }
 
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -329,7 +401,28 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("线路方向", style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("线路方向", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                OutlinedButton(
+                    enabled = !locating,
+                    onClick = {
+                        if (LocationHelper.hasPermission(ctx)) {
+                            startGpsLocate()
+                        } else {
+                            locPermLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        }
+                    },
+                ) {
+                    Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("GPS 定位桩号")
+                }
+            }
             DirectionSelector(record.direction) { d -> Repo.updateRecord(recordId) { it.copy(direction = d) } }
 
             OutlinedTextField(
@@ -340,7 +433,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                     Repo.updateRecord(recordId) { it.copy(chainage = v.trim()) }
                 },
                 label = { Text("里程桩号（米）") },
-                placeholder = { Text("如 14052.089") },
+                placeholder = { Text("如 14052.089 或点上方 GPS 定位") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 isError = chainageError || (chainage.isNotBlank() && parsed == null),
@@ -358,6 +451,21 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+
+            gpsBanner?.let { banner ->
+                Surface(
+                    color = if (gpsWarning) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        banner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (gpsWarning) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
 
             OutlinedTextField(
                 value = quantity,
@@ -381,13 +489,26 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Dict.methods(disease).forEach { m ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                methods.forEach { m ->
                     AssistChip(onClick = {
                         method = m
                         Repo.updateRecord(recordId) { it.copy(method = m) }
                     }, label = { Text(m) })
                 }
+                AssistChip(
+                    onClick = { addingMethod = true },
+                    leadingIcon = { Icon(Icons.Filled.Add, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("自定义") },
+                )
+                AssistChip(
+                    onClick = { managingMethods = true },
+                    leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("管理") },
+                )
             }
 
             OutlinedTextField(
@@ -409,6 +530,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
+                TextButton(onClick = { managingPhotoTypes = true }) { Text("类型管理") }
                 Button(onClick = { showAdd = true }) {
                     Icon(Icons.Filled.Add, null)
                     Spacer(Modifier.width(4.dp))
@@ -416,19 +538,20 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 }
             }
 
-            Dict.photoTypes.forEach { t ->
+            displayPhotoTypes.forEach { t ->
                 val list = record.photos.filter { it.type == t }
+                val isCoreMissing = t in Dict.corePhotoTypes && list.isEmpty()
                 Text(
                     "${t}照片（${list.size}）",
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (list.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    color = if (isCoreMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 )
                 if (list.isEmpty()) {
                     Text("暂无", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         list.forEach { p ->
-                            PhotoThumb(p, onClick = { viewing = p }, onDelete = { deletingPhoto = p })
+                            PhotoThumb(p, onClick = { viewingPhotoId = p.id }, onDelete = { deletingPhoto = p })
                         }
                     }
                 }
@@ -443,9 +566,15 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     }
 
     if (showAdd) {
-        val default = Dict.photoTypes.firstOrNull { t -> record.photos.none { it.type == t } } ?: galleryType
+        val default = photoTypes.firstOrNull { t -> record.photos.none { it.type == t } }
+            ?: photoTypes.first()
         AddPhotoDialog(
+            photoTypes = photoTypes,
             defaultType = default,
+            onManageTypes = {
+                showAdd = false
+                managingPhotoTypes = true
+            },
             onCamera = { type ->
                 galleryType = type
                 val uri = Repo.beginCapture(recordId, type)
@@ -463,8 +592,77 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             onDismiss = { showAdd = false },
         )
     }
+
+    if (managingPhotoTypes) {
+        ManageListDialog(
+            title = "管理照片类型",
+            itemLabel = "照片类型",
+            items = photoTypes,
+            minItems = 1,
+            onAdd = { Repo.addPhotoType(it) },
+            onRename = { old, newVal ->
+                Repo.renamePhotoType(old, newVal)
+                if (galleryType == old) galleryType = newVal
+            },
+            onDelete = { Repo.deletePhotoType(it) },
+            onReset = { Repo.resetPhotoTypes() },
+            onDismiss = { managingPhotoTypes = false },
+        )
+    }
+
+    if (addingMethod) {
+        TextInputDialog(
+            title = "自定义处置方式",
+            label = "处置方式名称",
+            initial = "",
+            onConfirm = { m ->
+                Repo.addMethod(disease, m)
+                method = m
+                Repo.updateRecord(recordId) { it.copy(method = m) }
+            },
+            onDismiss = { addingMethod = false },
+        )
+    }
+
+    if (managingMethods) {
+        ManageListDialog(
+            title = "管理处置方式（$disease）",
+            itemLabel = "处置方式",
+            items = methods,
+            minItems = 0,
+            onAdd = { Repo.addMethod(disease, it) },
+            onRename = { old, newVal ->
+                Repo.renameMethod(disease, old, newVal)
+                if (method == old) {
+                    method = newVal
+                    Repo.updateRecord(recordId) { it.copy(method = newVal) }
+                }
+            },
+            onDelete = { Repo.deleteMethod(disease, it) },
+            onReset = { Repo.resetMethods(disease) },
+            onDismiss = { managingMethods = false },
+        )
+    }
+
+    if (locating) {
+        BusyDialog("正在获取 GPS 卫星定位…", onCancel = {
+            cancelLocate?.invoke()
+            cancelLocate = null
+            locating = false
+        })
+    }
     if (importing) BusyDialog("正在导入照片…")
-    viewing?.let { PhotoViewer(it) { viewing = null } }
+
+    val viewingPhoto = viewingPhotoId?.let { id -> record.photos.find { it.id == id } }
+    viewingPhoto?.let { p ->
+        PhotoViewer(
+            photo = p,
+            photoTypes = (photoTypes + p.type).distinct(),
+            onChangeType = { newType -> Repo.changePhotoType(recordId, p.id, newType) },
+            onDismiss = { viewingPhotoId = null },
+        )
+    }
+
     deletingPhoto?.let { p ->
         ConfirmDialog(
             "删除照片",
@@ -477,18 +675,25 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
 
 @Composable
 private fun AddPhotoDialog(
+    photoTypes: List<String>,
     defaultType: String,
+    onManageTypes: () -> Unit,
     onCamera: (String) -> Unit,
     onGallery: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var type by remember { mutableStateOf(defaultType) }
+    var type by remember(photoTypes, defaultType) { mutableStateOf(defaultType) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择照片类型") },
+        title = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("选择照片类型", modifier = Modifier.weight(1f))
+                TextButton(onClick = onManageTypes) { Text("管理类型") }
+            }
+        },
         text = {
-            Column {
-                Dict.photoTypes.forEach { t ->
+            Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                photoTypes.forEach { t ->
                     Row(
                         Modifier.fillMaxWidth().clickable { type = t }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -531,20 +736,72 @@ private fun PhotoThumb(p: Photo, onClick: () -> Unit, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun PhotoViewer(p: Photo, onDismiss: () -> Unit) {
+private fun PhotoViewer(
+    photo: Photo,
+    photoTypes: List<String>,
+    onChangeType: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var pickingType by remember { mutableStateOf(false) }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = onDismiss)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
             AsyncImage(
-                model = Repo.photoFile(p),
+                model = Repo.photoFile(photo),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clickable(onClick = onDismiss),
             )
-            Text(
-                "${p.type}照片　${fmtTime(p.takenAt)}　（点击关闭）",
-                color = Color.White,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(32.dp),
-            )
+            Column(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xB3000000))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("${photo.type}照片　${fmtTime(photo.takenAt)}", color = Color.White)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedButton(
+                        onClick = { pickingType = true },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("修改类型")
+                    }
+                    Button(onClick = onDismiss) { Text("关闭") }
+                }
+            }
         }
+    }
+
+    if (pickingType) {
+        var selected by remember(photo.type) { mutableStateOf(photo.type) }
+        AlertDialog(
+            onDismissRequest = { pickingType = false },
+            title = { Text("修改照片类型") },
+            text = {
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    photoTypes.forEach { t ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { selected = t }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected == t, onClick = { selected = t })
+                            Text("${t}照片", style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onChangeType(selected)
+                    pickingType = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { pickingType = false }) { Text("取消") } },
+        )
     }
 }

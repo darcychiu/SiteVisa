@@ -1,42 +1,78 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.lnstin.sitevisa.ui
 
+import android.Manifest
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.lnstin.sitevisa.data.Dict
 import com.lnstin.sitevisa.data.Project
+import com.lnstin.sitevisa.data.Record
 import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.data.Section
+import com.lnstin.sitevisa.export.DocxExporter
+import com.lnstin.sitevisa.export.ExportResult
+import com.lnstin.sitevisa.util.Chainage
+import com.lnstin.sitevisa.util.LocationHelper
+import com.lnstin.sitevisa.util.S36Alignment
+import com.lnstin.sitevisa.util.fmtNum
+import com.lnstin.sitevisa.util.fmtTime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val listPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp)
 
@@ -106,10 +142,27 @@ fun SectionsScreen(nav: Nav, projectId: String) {
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Section?>(null) }
     var deleting by remember { mutableStateOf<Section?>(null) }
+    var calibrating by remember { mutableStateOf(false) }
     val sections = Repo.sectionsOf(projectId)
 
     Scaffold(
-        topBar = { AppBar("选择段落", project.name, onBack = { nav.back() }) },
+        topBar = {
+            AppBar(
+                "选择段落",
+                project.name,
+                onBack = { nav.back() },
+                actions = {
+                    TextButton(
+                        onClick = { calibrating = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null)
+                        Spacer(Modifier.width(2.dp))
+                        Text("GPS校准")
+                    }
+                },
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { adding = true },
@@ -149,6 +202,165 @@ fun SectionsScreen(nav: Nav, projectId: String) {
             onConfirm = { Repo.deleteSection(s.id) },
             onDismiss = { deleting = null },
         )
+    }
+    if (calibrating) GpsCalibrationDialog(projectId) { calibrating = false }
+}
+
+@Composable
+private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val cal = Repo.calibrationOf(projectId)
+    var refInput by remember { mutableStateOf("") }
+    var laneOffset by remember { mutableDoubleStateOf(5.5) }
+    var locating by remember { mutableStateOf(false) }
+    var cancelLocate by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelLocate?.invoke() }
+    }
+
+    fun startLocateAndCalibrate() {
+        val meters = Chainage.parse(refInput)
+        if (meters == null) {
+            Toast.makeText(ctx, "请先输入当前站立的已知桩号", Toast.LENGTH_SHORT).show()
+            return
+        }
+        locating = true
+        cancelLocate = LocationHelper.requestOnce(
+            ctx,
+            onResult = { loc ->
+                locating = false
+                cancelLocate = null
+                val newCal = S36Alignment.computeCalibration(
+                    loc.latitude,
+                    loc.longitude,
+                    meters.toDouble(),
+                    laneOffset,
+                )
+                Repo.saveCalibration(projectId, newCal)
+                Toast.makeText(ctx, "校准成功（定位精度 ±${fmtNum(loc.accuracy.toDouble())}m）", Toast.LENGTH_LONG).show()
+            },
+            onError = { err ->
+                locating = false
+                cancelLocate = null
+                Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+            },
+        )
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            startLocateAndCalibrate()
+        } else {
+            Toast.makeText(ctx, "未授予位置权限，无法进行 GPS 校准", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val parsed = Chainage.parse(refInput)
+    val laneOptions = listOf(
+        "上行行车道 (+5.5m)" to 5.5,
+        "道路中线 (0m)" to 0.0,
+        "下行行车道 (-5.5m)" to -5.5,
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("GPS 现场单点校准") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        if (cal != null) {
+                            "已校准：参考 ${cal.refChainage}（偏距 ${cal.refOffset}m）\n" +
+                                "修正量 dN=${fmtNum(cal.dx)}m, dE=${fmtNum(cal.dy)}m\n" +
+                                "时间：${fmtTime(cal.calibratedAt)}"
+                        } else {
+                            "当前未校准（默认按上海2000公开原点参数计算）。建议在现场站在已知公里桩/百米桩旁点一次校准，可消除十几米的固定原点平移误差。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = refInput,
+                    onValueChange = { refInput = it.trim() },
+                    label = { Text("当前已知桩号（米或K+m）") },
+                    placeholder = { Text("如 14000 或 K14+000") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    supportingText = {
+                        if (parsed != null) {
+                            Text("→ ${Chainage.format(parsed)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        } else if (refInput.isNotBlank()) {
+                            Text("格式不正确", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text("当前站立位置", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    laneOptions.forEach { (label, off) ->
+                        FilterChip(
+                            selected = laneOffset == off,
+                            onClick = { laneOffset = off },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                Button(
+                    enabled = parsed != null && !locating,
+                    onClick = {
+                        if (LocationHelper.hasPermission(ctx)) {
+                            startLocateAndCalibrate()
+                        } else {
+                            permLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Filled.LocationOn, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("获取当前 GPS 并校准")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = {
+            if (cal != null) {
+                TextButton(onClick = {
+                    Repo.clearCalibration(projectId)
+                    Toast.makeText(ctx, "已清除校准", Toast.LENGTH_SHORT).show()
+                }) { Text("清除校准", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+    )
+
+    if (locating) {
+        BusyDialog("正在获取 GPS 卫星定位…", onCancel = {
+            cancelLocate?.invoke()
+            cancelLocate = null
+            locating = false
+        })
     }
 }
 
@@ -242,15 +454,41 @@ fun VisaTypesScreen(nav: Nav, sectionId: String) {
     }
 }
 
-// ======================= 病害类型 =======================
+// ======================= 病害类型（支持多病害汇总导出 Word） =======================
 @Composable
 fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     val section = Repo.section(sectionId)
-    if (section == null) {
+    val project = section?.let { Repo.project(it.projectId) }
+    if (section == null || project == null) {
         LaunchedEffect(Unit) { nav.back() }
         return
     }
-    Scaffold(topBar = { AppBar("选择病害类型", "${section.title} · $visaType", onBack = { nav.back() }) }) { pad ->
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val totalInSection = Repo.countRecords(sectionId, visaType)
+    var showMultiExport by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var exportResult by remember { mutableStateOf<ExportResult?>(null) }
+
+    Scaffold(
+        topBar = {
+            AppBar(
+                "选择病害类型",
+                "${section.title} · $visaType",
+                onBack = { nav.back() },
+                actions = {
+                    TextButton(
+                        onClick = { showMultiExport = true },
+                        enabled = totalInSection > 0 && !exporting,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.5f),
+                        ),
+                    ) { Text("汇总Word") }
+                },
+            )
+        },
+    ) { pad ->
         LazyColumn(
             Modifier.fillMaxSize().padding(pad),
             contentPadding = listPadding,
@@ -265,4 +503,109 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
             }
         }
     }
+
+    if (showMultiExport) {
+        MultiDiseaseExportDialog(
+            sectionId = sectionId,
+            visaType = visaType,
+            onExport = { groups ->
+                showMultiExport = false
+                scope.launch {
+                    exporting = true
+                    try {
+                        exportResult = withContext(Dispatchers.IO) {
+                            DocxExporter.exportMulti(ctx, project, section, visaType, groups)
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "生成失败：${e.message}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        exporting = false
+                    }
+                }
+            },
+            onDismiss = { showMultiExport = false },
+        )
+    }
+    if (exporting) BusyDialog("正在生成 Word 汇总文档…")
+    exportResult?.let { ExportResultDialog(it) { exportResult = null } }
+}
+
+@Composable
+private fun MultiDiseaseExportDialog(
+    sectionId: String,
+    visaType: String,
+    onExport: (List<Pair<String, List<Record>>>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val groupsMap = remember(sectionId, visaType) {
+        Dict.diseaseTypes.associateWith { d ->
+            Repo.recordsOf(sectionId, visaType, d).filter { Chainage.parse(it.chainage) != null || it.photos.isNotEmpty() }
+        }
+    }
+    val checked = remember(sectionId, visaType) {
+        mutableStateMapOf<String, Boolean>().apply {
+            Dict.diseaseTypes.forEach { d -> put(d, (groupsMap[d]?.size ?: 0) > 0) }
+        }
+    }
+    val selectedGroups = Dict.diseaseTypes.mapNotNull { d ->
+        val list = groupsMap[d].orEmpty()
+        if (checked[d] == true && list.isNotEmpty()) d to list else null
+    }
+    val selectedCount = selectedGroups.sumOf { it.second.size }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("勾选要汇总的病害") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选 ${selectedGroups.size} 类，共 $selectedCount 条", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = {
+                        Dict.diseaseTypes.forEach { d -> checked[d] = (groupsMap[d]?.size ?: 0) > 0 }
+                    }) { Text("全选有记录") }
+                }
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    Dict.diseaseTypes.forEach { d ->
+                        val n = groupsMap[d]?.size ?: 0
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable(enabled = n > 0) { checked[d] = !(checked[d] ?: false) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked[d] == true,
+                                enabled = n > 0,
+                                onCheckedChange = { checked[d] = it },
+                            )
+                            Text(
+                                d,
+                                modifier = Modifier.weight(1f),
+                                color = if (n > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "$n 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (n > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedCount > 0,
+                onClick = {
+                    if (selectedGroups.isEmpty()) {
+                        Toast.makeText(ctx, "请至少勾选一类有记录的病害", Toast.LENGTH_SHORT).show()
+                    } else {
+                        onExport(selectedGroups)
+                    }
+                },
+            ) { Text("生成Word") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

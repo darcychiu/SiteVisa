@@ -49,10 +49,14 @@ object Repo {
         if (!dataFile.exists()) return AppData()
         return try {
             val d = gson.fromJson(dataFile.readText(), AppData::class.java) ?: AppData()
+            val types = d.photoTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
             AppData(
                 projects = d.projects ?: emptyList(),
                 sections = d.sections ?: emptyList(),
                 records = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r },
+                photoTypes = if (types.isEmpty()) Dict.defaultPhotoTypes else types,
+                methodsByDisease = d.methodsByDisease ?: emptyMap(),
+                gpsCalibrations = d.gpsCalibrations ?: emptyMap(),
             )
         } catch (e: Exception) {
             // 数据损坏时先备份，避免被覆盖
@@ -88,8 +92,23 @@ object Repo {
         val secIds = data.sections.filter { it.projectId == id }.map { it.id }.toSet()
         deleteRecordsWhere { it.sectionId in secIds }
         update { d ->
-            d.copy(projects = d.projects.filter { it.id != id }, sections = d.sections.filter { it.projectId != id })
+            d.copy(
+                projects = d.projects.filter { it.id != id },
+                sections = d.sections.filter { it.projectId != id },
+                gpsCalibrations = d.gpsCalibrations - id,
+            )
         }
+    }
+
+    // ---------------- GPS 校准 ----------------
+    fun calibrationOf(projectId: String): GpsCalibration? = data.gpsCalibrations[projectId]
+
+    fun saveCalibration(projectId: String, cal: GpsCalibration) = update { d ->
+        d.copy(gpsCalibrations = d.gpsCalibrations + (projectId to cal))
+    }
+
+    fun clearCalibration(projectId: String) = update { d ->
+        d.copy(gpsCalibrations = d.gpsCalibrations - projectId)
     }
 
     // ---------------- 段落 ----------------
@@ -142,6 +161,78 @@ object Repo {
         update { it.copy(records = keep) }
     }
 
+    // ---------------- 照片类型字典 ----------------
+    fun photoTypes(): List<String> = data.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
+
+    fun addPhotoType(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        update { d ->
+            val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
+            if (n in cur) d else d.copy(photoTypes = cur + n)
+        }
+    }
+
+    fun renamePhotoType(oldName: String, newName: String) {
+        val n = newName.trim()
+        if (n.isEmpty() || n == oldName) return
+        update { d ->
+            val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
+            val next = cur.map { if (it == oldName) n else it }.distinct()
+            val updatedRecords = d.records.map { r ->
+                if (r.photos.any { it.type == oldName }) {
+                    r.copy(photos = r.photos.map { p -> if (p.type == oldName) p.copy(type = n) else p })
+                } else {
+                    r
+                }
+            }
+            d.copy(photoTypes = next, records = updatedRecords)
+        }
+    }
+
+    fun deletePhotoType(name: String) {
+        update { d ->
+            val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
+            if (cur.size <= 1) d else d.copy(photoTypes = cur.filter { it != name })
+        }
+    }
+
+    fun resetPhotoTypes() = update { it.copy(photoTypes = Dict.defaultPhotoTypes) }
+
+    // ---------------- 处置方式字典 ----------------
+    fun methodsFor(disease: String): List<String> =
+        data.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
+
+    fun addMethod(disease: String, name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        update { d ->
+            val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
+            if (n in cur) d else d.copy(methodsByDisease = d.methodsByDisease + (disease to (cur + n)))
+        }
+    }
+
+    fun renameMethod(disease: String, oldName: String, newName: String) {
+        val n = newName.trim()
+        if (n.isEmpty() || n == oldName) return
+        update { d ->
+            val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
+            val next = cur.map { if (it == oldName) n else it }.distinct()
+            d.copy(methodsByDisease = d.methodsByDisease + (disease to next))
+        }
+    }
+
+    fun deleteMethod(disease: String, name: String) {
+        update { d ->
+            val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
+            d.copy(methodsByDisease = d.methodsByDisease + (disease to cur.filter { it != name }))
+        }
+    }
+
+    fun resetMethods(disease: String) = update { d ->
+        d.copy(methodsByDisease = d.methodsByDisease - disease)
+    }
+
     // ---------------- 照片 ----------------
     fun photoFile(p: Photo): File = File(photoDir, p.fileName)
 
@@ -151,6 +242,14 @@ object Repo {
             return
         }
         updateRecord(recordId) { it.copy(photos = it.photos + Photo(type = type, fileName = fileName)) }
+    }
+
+    fun changePhotoType(recordId: String, photoId: String, newType: String) {
+        val n = newType.trim()
+        if (n.isEmpty()) return
+        updateRecord(recordId) { r ->
+            r.copy(photos = r.photos.map { p -> if (p.id == photoId) p.copy(type = n) else p })
+        }
     }
 
     fun deletePhoto(recordId: String, photoId: String) {

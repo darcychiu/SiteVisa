@@ -38,8 +38,7 @@ import kotlin.math.max
 data class ExportResult(val file: File, val savedLocation: String, val count: Int)
 
 /**
- * 直接生成 .docx（Office Open XML），不依赖 Apache POI。
- * 版式：标题 + 基本信息表 + 汇总表 + 每条记录（桩号 + 铣刨前/铣刨后/处置 三栏照片表）+ 签字栏
+ * 直接生成 .docx（Office Open XML），支持单病害导出与多病害汇总导出。
  */
 object DocxExporter {
     const val MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -51,15 +50,30 @@ object DocxExporter {
         visaType: String,
         disease: String,
         records: List<Record>,
+    ): ExportResult = exportMulti(ctx, project, section, visaType, listOf(disease to records))
+
+    fun exportMulti(
+        ctx: Context,
+        project: Project,
+        section: Section,
+        visaType: String,
+        groups: List<Pair<String, List<Record>>>,
     ): ExportResult {
+        val nonEmpty = groups.filter { it.second.isNotEmpty() }
+        require(nonEmpty.isNotEmpty()) { "没有可导出的记录" }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
-        val name = sanitize("${section.title}_${disease}_现场签证_$stamp") + ".docx"
+        val baseTitle = if (nonEmpty.size == 1) {
+            "${section.title}_${nonEmpty[0].first}_现场签证_$stamp"
+        } else {
+            "${section.title}_病害汇总_现场签证_$stamp"
+        }
+        val name = sanitize(baseTitle) + ".docx"
         val dir = File(ctx.cacheDir, "export").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, name)
-        DocxBuilder(file).build(project, section, visaType, disease, records)
+        DocxBuilder(file, Repo.photoTypes()).build(project, section, visaType, nonEmpty)
         val loc = saveToDownloads(ctx, file, name)
-        return ExportResult(file, loc, records.size)
+        return ExportResult(file, loc, nonEmpty.sumOf { it.second.size })
     }
 
     private fun sanitize(s: String) = s.replace(Regex("[\\\\/:*?\"<>|\\s]"), "_")
@@ -111,7 +125,7 @@ object DocxExporter {
     }
 }
 
-private class DocxBuilder(private val file: File) {
+private class DocxBuilder(private val file: File, private val knownPhotoTypes: List<String>) {
     private val pageContentWidth = 9638 // A4 宽 11906 - 左右边距 2×1134 (twip)
     private val imgWidthEmu = 1872000L  // 5.2 cm
     private var imgCount = 0
@@ -119,87 +133,19 @@ private class DocxBuilder(private val file: File) {
     private val rels = StringBuilder()
     private lateinit var zip: ZipOutputStream
 
-    fun build(project: Project, section: Section, visaType: String, disease: String, records: List<Record>) {
+    fun build(
+        project: Project,
+        section: Section,
+        visaType: String,
+        groups: List<Pair<String, List<Record>>>,
+    ) {
         ZipOutputStream(FileOutputStream(file)).use { z ->
             zip = z
             val body = StringBuilder()
-            val unit = Dict.unitOf(disease)
-            val qLabel = Dict.quantityLabel(disease)
-            val total = totalQuantity(records)
-
-            // ---------- 标题 ----------
-            body.append(para(run("现场签证记录", bold = true, size = 36), align = "center", after = 120))
-            body.append(para(run("$visaType —— $disease", bold = true, size = 28), align = "center", after = 240))
-
-            // ---------- 基本信息 ----------
-            val infoRows = mutableListOf(
-                "项目名称" to project.name,
-                "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
-                "签证类型" to visaType,
-                "病害类型" to disease,
-                "记录条数" to "${records.size} 条",
-            )
-            if (total != null) infoRows.add("合计$qLabel" to "${fmtNum(total)} $unit")
-            infoRows.add("生成日期" to fmtDate(System.currentTimeMillis()))
-            val infoW = listOf(2000, pageContentWidth - 2000)
-            body.append(table(infoW, infoRows.joinToString("") { (k, v) ->
-                row(
-                    cell(para(run(k, bold = true), align = "center"), infoW[0], shade = "F2F2F2") +
-                        cell(para(run(v)), infoW[1])
-                )
-            }))
-
-            // ---------- 汇总表 ----------
-            body.append(para(run("一、汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
-            val sumW = listOf(800, 1100, 2000, 1300, 1500, 1338, 1600)
-            val header = listOf("序号", "线路方向", "里程桩号", "$qLabel($unit)", "处置方式", "照片(前/后/处)", "备注")
-            val sb = StringBuilder()
-            sb.append(row(header.mapIndexed { i, h -> cell(para(run(h, bold = true, size = 18), align = "center"), sumW[i], shade = "D9E2F3") }.joinToString(""), isHeader = true))
-            records.forEachIndexed { i, r ->
-                val counts = Dict.photoTypes.joinToString("/") { t -> r.photos.count { it.type == t }.toString() }
-                val vals = listOf("${i + 1}", r.direction, Chainage.display(r.chainage), r.quantity, r.method, counts, r.remark)
-                sb.append(row(vals.mapIndexed { j, v ->
-                    cell(para(run(v, size = 18), align = if (j == 6) null else "center"), sumW[j])
-                }.joinToString("")))
-            }
-            if (total != null) {
-                sb.append(
-                    row(
-                        cell(para(run("合　计", bold = true, size = 18), align = "center"), sumW[0] + sumW[1] + sumW[2], span = 3, shade = "F2F2F2") +
-                            cell(para(run(fmtNum(total), bold = true, size = 18), align = "center"), sumW[3], shade = "F2F2F2") +
-                            cell(para(""), sumW[4] + sumW[5] + sumW[6], span = 3, shade = "F2F2F2")
-                    )
-                )
-            }
-            body.append(table(sumW, sb.toString()))
-
-            // ---------- 记录明细 ----------
-            body.append(para(run("二、记录明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
-            val colW = listOf(3212, 3213, 3213)
-            records.forEachIndexed { i, r ->
-                val extras = listOf(
-                    disease,
-                    if (r.quantity.isNotBlank()) "$qLabel ${r.quantity} $unit" else "",
-                    r.method,
-                ).filter { it.isNotBlank() }.joinToString("，")
-                body.append(
-                    para(
-                        run("${i + 1}. ${r.direction} ${Chainage.display(r.chainage)}", bold = true, size = 22) +
-                            run("　（$extras）", size = 20),
-                        before = 200, after = 80, keepNext = true,
-                    )
-                )
-                val rowsXml = StringBuilder()
-                rowsXml.append(row(Dict.photoTypes.mapIndexed { j, t ->
-                    cell(para(run("${t}照片", bold = true, size = 18), align = "center", keepNext = true), colW[j], shade = "D9E2F3")
-                }.joinToString(""), isHeader = true))
-                rowsXml.append(row(Dict.photoTypes.mapIndexed { j, t ->
-                    photoCell(r.photos.filter { it.type == t }, colW[j])
-                }.joinToString("")))
-                body.append(table(colW, rowsXml.toString()))
-                if (r.remark.isNotBlank()) {
-                    body.append(para(run("备注：${r.remark}", size = 18), before = 60, after = 60))
-                }
+            if (groups.size == 1) {
+                buildSingle(body, project, section, visaType, groups[0].first, groups[0].second)
+            } else {
+                buildMulti(body, project, section, visaType, groups)
             }
 
             // ---------- 签字栏 ----------
@@ -228,6 +174,186 @@ private class DocxBuilder(private val file: File) {
             )
             put("word/document.xml", DOC_HEAD + body.toString() + SECT_PR + DOC_TAIL)
         }
+    }
+
+    private fun buildSingle(
+        body: StringBuilder,
+        project: Project,
+        section: Section,
+        visaType: String,
+        disease: String,
+        records: List<Record>,
+    ) {
+        val unit = Dict.unitOf(disease)
+        val qLabel = Dict.quantityLabel(disease)
+        val total = totalQuantity(records)
+
+        body.append(para(run("现场签证记录", bold = true, size = 36), align = "center", after = 120))
+        body.append(para(run("$visaType —— $disease", bold = true, size = 28), align = "center", after = 240))
+
+        val infoRows = mutableListOf(
+            "项目名称" to project.name,
+            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
+            "签证类型" to visaType,
+            "病害类型" to disease,
+            "记录条数" to "${records.size} 条",
+        )
+        if (total != null) infoRows.add("合计$qLabel" to "${fmtNum(total)} $unit")
+        infoRows.add("生成日期" to fmtDate(System.currentTimeMillis()))
+        appendInfoTable(body, infoRows)
+
+        body.append(para(run("一、汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+        appendDiseaseSummaryTable(body, disease, records)
+
+        body.append(para(run("二、记录明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+        appendRecordDetails(body, disease, records)
+    }
+
+    private fun buildMulti(
+        body: StringBuilder,
+        project: Project,
+        section: Section,
+        visaType: String,
+        groups: List<Pair<String, List<Record>>>,
+    ) {
+        val totalCount = groups.sumOf { it.second.size }
+        body.append(para(run("现场签证记录", bold = true, size = 36), align = "center", after = 120))
+        body.append(para(run("$visaType —— 病害汇总", bold = true, size = 28), align = "center", after = 240))
+
+        val infoRows = listOf(
+            "项目名称" to project.name,
+            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
+            "签证类型" to visaType,
+            "汇总病害" to groups.joinToString("、") { "${it.first}(${it.second.size}条)" },
+            "总记录数" to "$totalCount 条",
+            "生成日期" to fmtDate(System.currentTimeMillis()),
+        )
+        appendInfoTable(body, infoRows)
+
+        body.append(para(run("一、病害数量汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+        val ovW = listOf(900, 2800, 1800, pageContentWidth - 5500)
+        val ovHead = listOf("序号", "病害类型", "记录条数", "合计工程量")
+        val ovSb = StringBuilder()
+        ovSb.append(row(ovHead.mapIndexed { i, h ->
+            cell(para(run(h, bold = true, size = 18), align = "center"), ovW[i], shade = "D9E2F3")
+        }.joinToString(""), isHeader = true))
+        groups.forEachIndexed { idx, (dis, recs) ->
+            val t = totalQuantity(recs)
+            val qtyStr = if (t != null) "${fmtNum(t)} ${Dict.unitOf(dis)}" else "—"
+            val vals = listOf("${idx + 1}", dis, "${recs.size}", qtyStr)
+            ovSb.append(row(vals.mapIndexed { j, v ->
+                cell(para(run(v, size = 18), align = "center"), ovW[j])
+            }.joinToString("")))
+        }
+        ovSb.append(row(
+            cell(para(run("合　计", bold = true, size = 18), align = "center"), ovW[0] + ovW[1], span = 2, shade = "F2F2F2") +
+                cell(para(run("$totalCount", bold = true, size = 18), align = "center"), ovW[2], shade = "F2F2F2") +
+                cell(para(run("—", size = 18), align = "center"), ovW[3], shade = "F2F2F2")
+        ))
+        body.append(table(ovW, ovSb.toString()))
+
+        body.append(para(run("二、分项明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+        groups.forEachIndexed { idx, (dis, recs) ->
+            body.append(
+                para(
+                    run("（${cnNum(idx + 1)}）$dis（共 ${recs.size} 条）", bold = true, size = 22),
+                    before = 200, after = 100, keepNext = true,
+                )
+            )
+            appendDiseaseSummaryTable(body, dis, recs)
+            appendRecordDetails(body, dis, recs)
+        }
+    }
+
+    private fun appendInfoTable(body: StringBuilder, infoRows: List<Pair<String, String>>) {
+        val infoW = listOf(2000, pageContentWidth - 2000)
+        body.append(table(infoW, infoRows.joinToString("") { (k, v) ->
+            row(
+                cell(para(run(k, bold = true), align = "center"), infoW[0], shade = "F2F2F2") +
+                    cell(para(run(v)), infoW[1])
+            )
+        }))
+    }
+
+    private fun appendDiseaseSummaryTable(body: StringBuilder, disease: String, records: List<Record>) {
+        val unit = Dict.unitOf(disease)
+        val qLabel = Dict.quantityLabel(disease)
+        val total = totalQuantity(records)
+        val sumW = listOf(800, 1100, 2000, 1300, 1500, 1338, 1600)
+        val header = listOf("序号", "线路方向", "里程桩号", "$qLabel($unit)", "处置方式", "照片(前/后/处)", "备注")
+        val sb = StringBuilder()
+        sb.append(row(header.mapIndexed { i, h ->
+            cell(para(run(h, bold = true, size = 18), align = "center"), sumW[i], shade = "D9E2F3")
+        }.joinToString(""), isHeader = true))
+        records.forEachIndexed { i, r ->
+            val coreCounts = Dict.corePhotoTypes.joinToString("/") { t -> r.photos.count { it.type == t }.toString() }
+            val extra = r.photos.count { it.type !in Dict.corePhotoTypes }
+            val photoStr = if (extra > 0) "$coreCounts (+$extra)" else coreCounts
+            val vals = listOf("${i + 1}", r.direction, Chainage.display(r.chainage), r.quantity, r.method, photoStr, r.remark)
+            sb.append(row(vals.mapIndexed { j, v ->
+                cell(para(run(v, size = 18), align = if (j == 6) null else "center"), sumW[j])
+            }.joinToString("")))
+        }
+        if (total != null) {
+            sb.append(
+                row(
+                    cell(para(run("合　计", bold = true, size = 18), align = "center"), sumW[0] + sumW[1] + sumW[2], span = 3, shade = "F2F2F2") +
+                        cell(para(run(fmtNum(total), bold = true, size = 18), align = "center"), sumW[3], shade = "F2F2F2") +
+                        cell(para(""), sumW[4] + sumW[5] + sumW[6], span = 3, shade = "F2F2F2")
+                )
+            )
+        }
+        body.append(table(sumW, sb.toString()))
+    }
+
+    private fun appendRecordDetails(body: StringBuilder, disease: String, records: List<Record>) {
+        val unit = Dict.unitOf(disease)
+        val qLabel = Dict.quantityLabel(disease)
+        val colW = listOf(3212, 3213, 3213)
+        records.forEachIndexed { i, r ->
+            val extras = listOf(
+                disease,
+                if (r.quantity.isNotBlank()) "$qLabel ${r.quantity} $unit" else "",
+                r.method,
+            ).filter { it.isNotBlank() }.joinToString("，")
+            body.append(
+                para(
+                    run("${i + 1}. ${r.direction} ${Chainage.display(r.chainage)}", bold = true, size = 22) +
+                        run("　（$extras）", size = 20),
+                    before = 200, after = 80, keepNext = true,
+                )
+            )
+            val cols = buildPhotoColumns(r.photos)
+            val rowsXml = StringBuilder()
+            cols.chunked(3).forEach { chunk ->
+                rowsXml.append(row((0 until 3).joinToString("") { j ->
+                    val label = if (j < chunk.size) "${chunk[j]}照片" else ""
+                    cell(para(run(label, bold = true, size = 18), align = "center", keepNext = true), colW[j], shade = "D9E2F3")
+                }, isHeader = false))
+                rowsXml.append(row((0 until 3).joinToString("") { j ->
+                    if (j < chunk.size) {
+                        photoCell(r.photos.filter { it.type == chunk[j] }, colW[j])
+                    } else {
+                        cell(para(""), colW[j])
+                    }
+                }))
+            }
+            body.append(table(colW, rowsXml.toString()))
+            if (r.remark.isNotBlank()) {
+                body.append(para(run("备注：${r.remark}", size = 18), before = 60, after = 60))
+            }
+        }
+    }
+
+    private fun buildPhotoColumns(photos: List<Photo>): List<String> {
+        val present = photos.map { it.type }.distinct()
+        return (Dict.corePhotoTypes + knownPhotoTypes.filter { it in present } + present).distinct()
+    }
+
+    private fun cnNum(n: Int): String = when (n) {
+        1 -> "一"; 2 -> "二"; 3 -> "三"; 4 -> "四"; 5 -> "五"
+        6 -> "六"; 7 -> "七"; 8 -> "八"; 9 -> "九"; 10 -> "十"
+        else -> n.toString()
     }
 
     private fun put(name: String, text: String) = putBytes(name, text.toByteArray(Charsets.UTF_8))

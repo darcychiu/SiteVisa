@@ -10,11 +10,17 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -23,9 +29,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,11 +47,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.lnstin.sitevisa.data.Dict
+import com.lnstin.sitevisa.export.DocxExporter
+import com.lnstin.sitevisa.export.ExportResult
 
 @Composable
 fun AppBar(
@@ -208,14 +219,117 @@ fun DirectionSelector(selected: String, onSelect: (String) -> Unit) {
 }
 
 @Composable
-fun BusyDialog(message: String) {
-    Dialog(onDismissRequest = {}) {
-        Card {
-            Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator()
-                Spacer(Modifier.width(16.dp))
-                Text(message)
+fun BusyDialog(message: String, onCancel: (() -> Unit)? = null) {
+    if (onCancel == null) {
+        Dialog(onDismissRequest = {}) {
+            Card {
+                Row(Modifier.padding(24.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.width(16.dp))
+                    Text(message)
+                }
             }
         }
+    } else {
+        AlertDialog(
+            onDismissRequest = onCancel,
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.width(16.dp))
+                    Text(message)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = onCancel) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+fun ExportResultDialog(r: ExportResult, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Word 已生成") },
+        text = { Text("共 ${r.count} 条记录，已保存到：\n${r.savedLocation}") },
+        confirmButton = { TextButton(onClick = { DocxExporter.share(ctx, r.file) }) { Text("分享") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { DocxExporter.open(ctx, r.file) }) { Text("打开") }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
+        },
+    )
+}
+
+@Composable
+fun ManageListDialog(
+    title: String,
+    itemLabel: String,
+    items: List<String>,
+    minItems: Int = 0,
+    onAdd: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onReset: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    var adding by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    items.forEach { item ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(item, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                            IconButton(onClick = { renaming = item }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "修改")
+                            }
+                            IconButton(
+                                enabled = items.size > minItems,
+                                onClick = { onDelete(item) },
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "删除")
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { adding = true }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Filled.Add, null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("新增")
+                    }
+                    if (onReset != null) {
+                        TextButton(onClick = onReset) { Text("恢复默认") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
+
+    if (adding) {
+        TextInputDialog("新增$itemLabel", itemLabel, "", onConfirm = onAdd, onDismiss = { adding = false })
+    }
+    renaming?.let { old ->
+        TextInputDialog(
+            "修改$itemLabel",
+            itemLabel,
+            old,
+            onConfirm = { newVal -> onRename(old, newVal) },
+            onDismiss = { renaming = null },
+        )
     }
 }
