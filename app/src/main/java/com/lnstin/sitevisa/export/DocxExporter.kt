@@ -193,8 +193,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
 
         val infoRows = mutableListOf(
             "项目名称" to project.name,
-            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
             "签证类型" to visaType,
+            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
             "病害类型" to disease,
             "记录条数" to "${records.size} 条",
         )
@@ -222,8 +222,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
 
         val infoRows = listOf(
             "项目名称" to project.name,
-            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
             "签证类型" to visaType,
+            "段　　落" to section.title + (if (section.remark.isNotBlank()) "（${section.remark}）" else ""),
             "汇总病害" to groups.joinToString("、") { "${it.first}(${it.second.size}条)" },
             "总记录数" to "$totalCount 条",
             "生成日期" to fmtDate(System.currentTimeMillis()),

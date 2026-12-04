@@ -51,10 +51,24 @@ object Repo {
             val d = gson.fromJson(dataFile.readText(), AppData::class.java) ?: AppData()
             val vTypes = d.visaTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
             val pTypes = d.photoTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            val rawRecords = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r }
+            val rawSections = (d.sections ?: emptyList()).map { s ->
+                val vt = s.visaType.orEmpty()
+                if (vt.isNotBlank()) {
+                    s
+                } else {
+                    val recVisas = rawRecords.filter { it.sectionId == s.id }.map { it.visaType }.filter { it.isNotBlank() }.distinct()
+                    when (recVisas.size) {
+                        0 -> s.copy(visaType = Dict.DEFAULT_VISA_TYPE)
+                        1 -> s.copy(visaType = recVisas[0])
+                        else -> s.copy(visaType = "")
+                    }
+                }
+            }
             AppData(
                 projects = d.projects ?: emptyList(),
-                sections = d.sections ?: emptyList(),
-                records = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r },
+                sections = rawSections,
+                records = rawRecords,
                 visaTypes = if (vTypes.isEmpty()) Dict.defaultVisaTypes else vTypes,
                 diseasesByVisaType = d.diseasesByVisaType ?: emptyMap(),
                 diseaseSpecs = d.diseaseSpecs ?: emptyMap(),
@@ -118,8 +132,21 @@ object Repo {
     // ---------------- 段落 ----------------
     fun section(id: String): Section? = data.sections.find { it.id == id }
 
-    fun sectionsOf(projectId: String): List<Section> =
-        data.sections.filter { it.projectId == projectId }.sortedBy { it.createdAt }
+    fun sectionsOf(projectId: String, visaType: String? = null): List<Section> =
+        data.sections
+            .filter { s ->
+                s.projectId == projectId && (
+                    visaType == null ||
+                        s.visaType == visaType ||
+                        (s.visaType.isBlank() && (visaType == Dict.DEFAULT_VISA_TYPE || countRecords(s.id, visaType) > 0))
+                    )
+            }
+            .sortedBy { it.createdAt }
+
+    fun countRecordsInProject(projectId: String, visaType: String? = null): Int {
+        val secIds = data.sections.filter { it.projectId == projectId }.map { it.id }.toSet()
+        return data.records.count { it.sectionId in secIds && (visaType == null || it.visaType == visaType) }
+    }
 
     fun addSection(s: Section) = update { it.copy(sections = it.sections + s) }
 
@@ -133,9 +160,12 @@ object Repo {
     // ---------------- 签证类型字典 ----------------
     fun visaTypes(): List<String> = data.visaTypes.ifEmpty { Dict.defaultVisaTypes }
 
-    fun visaTypesForSection(sectionId: String): List<String> {
-        val fromRecords = data.records.filter { it.sectionId == sectionId }.map { it.visaType }.filter { it.isNotBlank() }
-        return (visaTypes() + fromRecords).distinct()
+    fun visaTypesForProject(projectId: String): List<String> {
+        val secs = data.sections.filter { it.projectId == projectId }
+        val secIds = secs.map { it.id }.toSet()
+        val fromSecs = secs.map { it.visaType }.filter { it.isNotBlank() }
+        val fromRecs = data.records.filter { it.sectionId in secIds }.map { it.visaType }.filter { it.isNotBlank() }
+        return (visaTypes() + fromSecs + fromRecs).distinct()
     }
 
     fun addVisaType(name: String) {
@@ -162,10 +192,18 @@ object Repo {
             val existingNew = d.diseasesByVisaType[n].orEmpty()
             val mergedDiseases = (existingNew + oldDiseases).distinct()
             val nextMap = (d.diseasesByVisaType - oldName) + (n to mergedDiseases)
+            val updatedSections = d.sections.map { s ->
+                if (s.visaType == oldName) s.copy(visaType = n) else s
+            }
             val updatedRecords = d.records.map { r ->
                 if (r.visaType == oldName) r.copy(visaType = n) else r
             }
-            d.copy(visaTypes = next, diseasesByVisaType = nextMap, records = updatedRecords)
+            d.copy(
+                visaTypes = next,
+                diseasesByVisaType = nextMap,
+                sections = updatedSections,
+                records = updatedRecords,
+            )
         }
     }
 

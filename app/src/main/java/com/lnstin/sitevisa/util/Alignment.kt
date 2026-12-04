@@ -19,6 +19,8 @@ data class ProjectionResult(
     val offsetMeters: Double,
     val direction: String,
     val outOfLine: Boolean,
+    val shanghaiX: Double = 0.0,
+    val shanghaiY: Double = 0.0,
 )
 
 /**
@@ -293,6 +295,8 @@ object S36Alignment {
             offsetMeters = offset,
             direction = dir,
             outOfLine = absDist > 50.0,
+            shanghaiX = px,
+            shanghaiY = py,
         )
     }
 }

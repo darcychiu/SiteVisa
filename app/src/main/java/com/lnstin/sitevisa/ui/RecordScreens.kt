@@ -312,7 +312,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 }
                 val note = when {
                     res.outOfLine -> "\n注意：当前距 S36 线路中线超过 50m，请核对位置"
-                    cal == null -> "\n提示：当前未校准，可在段落页右上角做一次现场单点校准"
+                    cal == null -> "\n提示：当前未校准，可在签证类型/段落页右上角「GPS测量」中做单点校准"
                     else -> ""
                 }
                 gpsWarning = res.outOfLine

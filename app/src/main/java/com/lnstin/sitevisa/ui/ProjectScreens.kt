@@ -3,6 +3,8 @@
 package com.lnstin.sitevisa.ui
 
 import android.Manifest
+import android.location.Location
+import android.location.LocationManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,10 +33,12 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +62,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -83,6 +89,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 private val listPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp)
 
@@ -162,8 +169,8 @@ fun ProjectsScreen(nav: Nav) {
                 items(projects, key = { it.id }) { p ->
                     ItemCard(
                         title = p.name,
-                        subtitle = "段落 ${Repo.sectionsOf(p.id).size} 个",
-                        onClick = { nav.go(Screen.Sections(p.id)) },
+                        subtitle = "段落 ${Repo.sectionsOf(p.id).size} 个 · 记录 ${Repo.countRecordsInProject(p.id)} 条",
+                        onClick = { nav.go(Screen.VisaTypes(p.id)) },
                         onEdit = { editing = p },
                         onDelete = { deleting = p },
                     )
@@ -339,9 +346,105 @@ private fun UpdateDialog(currentVersion: String, info: ReleaseInfo, onDismiss: (
     )
 }
 
-// ======================= 段落列表 =======================
+// ======================= 签证类型（项目之后、段落之前） =======================
 @Composable
-fun SectionsScreen(nav: Nav, projectId: String) {
+fun VisaTypesScreen(nav: Nav, projectId: String) {
+    val project = Repo.project(projectId)
+    if (project == null) {
+        LaunchedEffect(Unit) { nav.back() }
+        return
+    }
+    val ctx = LocalContext.current
+    val dictTypes = Repo.visaTypes()
+    val itemsList = Repo.visaTypesForProject(projectId)
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = {
+            AppBar(
+                "选择签证类型",
+                project.name,
+                onBack = { nav.back() },
+                actions = {
+                    TextButton(
+                        onClick = { nav.go(Screen.GpsTools(projectId)) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null)
+                        Spacer(Modifier.width(2.dp))
+                        Text("GPS测量")
+                    }
+                },
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { adding = true },
+                icon = { Icon(Icons.Filled.Add, null) },
+                text = { Text("新建签证类型") },
+            )
+        },
+    ) { pad ->
+        LazyColumn(
+            Modifier.fillMaxSize().padding(pad),
+            contentPadding = listPadding,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(itemsList, key = { it }) { v ->
+                ItemCard(
+                    title = v,
+                    subtitle = "段落 ${Repo.sectionsOf(projectId, v).size} 个",
+                    badge = "${Repo.countRecordsInProject(projectId, v)} 条",
+                    onClick = { nav.go(Screen.Sections(projectId, v)) },
+                    onEdit = { editing = v },
+                    onDelete = if (v in dictTypes) {
+                        {
+                            if (dictTypes.size <= 1) {
+                                Toast.makeText(ctx, "至少保留 1 个签证类型", Toast.LENGTH_SHORT).show()
+                            } else {
+                                deleting = v
+                            }
+                        }
+                    } else null,
+                )
+            }
+        }
+    }
+
+    if (adding) {
+        TextInputDialog(
+            title = "新建签证类型",
+            label = "签证类型名称",
+            initial = "",
+            onConfirm = { Repo.addVisaType(it) },
+            onDismiss = { adding = false },
+        )
+    }
+    editing?.let { old ->
+        TextInputDialog(
+            title = "编辑签证类型",
+            label = "签证类型名称",
+            initial = old,
+            onConfirm = { newName -> Repo.renameVisaType(old, newName) },
+            onDismiss = { editing = null },
+        )
+    }
+    deleting?.let { v ->
+        ConfirmDialog(
+            title = "移除签证类型",
+            text = "确定将「$v」从签证类型列表中移除？（已录入的历史记录不会丢失）",
+            confirmText = "移除",
+            onConfirm = { Repo.deleteVisaType(v) },
+            onDismiss = { deleting = null },
+        )
+    }
+}
+
+// ======================= 段落列表（签证类型之后） =======================
+@Composable
+fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
     val project = Repo.project(projectId)
     if (project == null) {
         LaunchedEffect(Unit) { nav.back() }
@@ -350,23 +453,22 @@ fun SectionsScreen(nav: Nav, projectId: String) {
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Section?>(null) }
     var deleting by remember { mutableStateOf<Section?>(null) }
-    var calibrating by remember { mutableStateOf(false) }
-    val sections = Repo.sectionsOf(projectId)
+    val sections = Repo.sectionsOf(projectId, visaType)
 
     Scaffold(
         topBar = {
             AppBar(
                 "选择段落",
-                project.name,
+                "$visaType · ${project.name}",
                 onBack = { nav.back() },
                 actions = {
                     TextButton(
-                        onClick = { calibrating = true },
+                        onClick = { nav.go(Screen.GpsTools(projectId)) },
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     ) {
                         Icon(Icons.Filled.LocationOn, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
-                        Text("GPS校准")
+                        Text("GPS测量")
                     }
                 },
             )
@@ -390,9 +492,9 @@ fun SectionsScreen(nav: Nav, projectId: String) {
                 items(sections, key = { it.id }) { s ->
                     ItemCard(
                         title = s.title,
-                        subtitle = listOf("记录 ${Repo.countRecords(s.id)} 条", s.remark)
+                        subtitle = listOf("记录 ${Repo.countRecords(s.id, visaType)} 条", s.remark)
                             .filter { it.isNotBlank() }.joinToString(" · "),
-                        onClick = { nav.go(Screen.VisaTypes(s.id)) },
+                        onClick = { nav.go(Screen.Diseases(s.id, visaType)) },
                         onEdit = { editing = s },
                         onDelete = { deleting = s },
                     )
@@ -401,8 +503,8 @@ fun SectionsScreen(nav: Nav, projectId: String) {
         }
     }
 
-    if (adding) SectionDialog(projectId, null) { adding = false }
-    editing?.let { s -> SectionDialog(projectId, s) { editing = null } }
+    if (adding) SectionDialog(projectId, visaType, null) { adding = false }
+    editing?.let { s -> SectionDialog(projectId, visaType, s) { editing = null } }
     deleting?.let { s ->
         ConfirmDialog(
             "删除段落",
@@ -411,15 +513,25 @@ fun SectionsScreen(nav: Nav, projectId: String) {
             onDismiss = { deleting = null },
         )
     }
-    if (calibrating) GpsCalibrationDialog(projectId) { calibrating = false }
 }
 
+// ======================= GPS 桩位测量与单点校准页面 =======================
 @Composable
-private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
+fun GpsToolsScreen(nav: Nav, projectId: String) {
+    val project = Repo.project(projectId)
+    if (project == null) {
+        LaunchedEffect(Unit) { nav.back() }
+        return
+    }
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val cal = Repo.calibrationOf(projectId)
+
+    var lastLoc by remember { mutableStateOf<Location?>(null) }
+    var lastMeasuredAt by remember { mutableLongStateOf(0L) }
     var refInput by remember { mutableStateOf("") }
     var laneOffset by remember { mutableDoubleStateOf(5.5) }
+    var pendingAction by remember { mutableStateOf<String?>(null) }
     var locating by remember { mutableStateOf(false) }
     var cancelLocate by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -427,7 +539,25 @@ private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
         onDispose { cancelLocate?.invoke() }
     }
 
-    fun startLocateAndCalibrate() {
+    fun startMeasure() {
+        locating = true
+        cancelLocate = LocationHelper.requestOnce(
+            ctx,
+            onResult = { loc ->
+                locating = false
+                cancelLocate = null
+                lastLoc = loc
+                lastMeasuredAt = System.currentTimeMillis()
+            },
+            onError = { err ->
+                locating = false
+                cancelLocate = null
+                Toast.makeText(ctx, err, Toast.LENGTH_LONG).show()
+            },
+        )
+    }
+
+    fun startCalibrate() {
         val meters = Chainage.parse(refInput)
         if (meters == null) {
             Toast.makeText(ctx, "请先输入当前站立的已知桩号", Toast.LENGTH_SHORT).show()
@@ -446,6 +576,8 @@ private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
                     laneOffset,
                 )
                 Repo.saveCalibration(projectId, newCal)
+                lastLoc = loc
+                lastMeasuredAt = System.currentTimeMillis()
                 Toast.makeText(ctx, "校准成功（定位精度 ±${fmtNum(loc.accuracy.toDouble())}m）", Toast.LENGTH_LONG).show()
             },
             onError = { err ->
@@ -459,109 +591,192 @@ private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (granted) {
-            startLocateAndCalibrate()
+        val act = pendingAction
+        pendingAction = null
+        if (!granted) {
+            Toast.makeText(ctx, "未授予位置权限，无法使用 GPS 功能", Toast.LENGTH_SHORT).show()
+        } else if (act == "measure") {
+            startMeasure()
+        } else if (act == "calibrate") {
+            startCalibrate()
+        }
+    }
+
+    fun launchWithPerm(action: String, block: () -> Unit) {
+        if (LocationHelper.hasPermission(ctx)) {
+            block()
         } else {
-            Toast.makeText(ctx, "未授予位置权限，无法进行 GPS 校准", Toast.LENGTH_SHORT).show()
+            pendingAction = action
+            permLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                )
+            )
         }
     }
 
     val parsed = Chainage.parse(refInput)
+    val measResult = remember(lastLoc, cal) {
+        lastLoc?.let { S36Alignment.project(it.latitude, it.longitude, cal) }
+    }
     val laneOptions = listOf(
         "上行行车道 (+5.5m)" to 5.5,
         "道路中线 (0m)" to 0.0,
         "下行行车道 (-5.5m)" to -5.5,
     )
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("GPS 现场单点校准") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+    Scaffold(
+        topBar = { AppBar("GPS 桩位测量与校准", project.name, onBack = { nav.back() }) },
+    ) { pad ->
+        Column(
+            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // ---------- 卡片 1：单次桩位测量 ----------
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("单次桩位测量", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        if (cal != null) {
-                            "已校准：参考 ${cal.refChainage}（偏距 ${cal.refOffset}m）\n" +
-                                "修正量 dN=${fmtNum(cal.dx)}m, dE=${fmtNum(cal.dy)}m\n" +
-                                "时间：${fmtTime(cal.calibratedAt)}"
-                        } else {
-                            "当前未校准（默认按上海2000公开原点参数计算）。建议在现场站在已知公里桩/百米桩旁点一次校准，可消除十几米的固定原点平移误差。"
-                        },
+                        "点击按钮读取当前手机 GPS 坐标，结合 S36 平曲线实时换算当前方向、桩号与偏距。",
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-
-                OutlinedTextField(
-                    value = refInput,
-                    onValueChange = { refInput = it.trim() },
-                    label = { Text("当前已知桩号（米或K+m）") },
-                    placeholder = { Text("如 14000 或 K14+000") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    supportingText = {
-                        if (parsed != null) {
-                            Text("→ ${Chainage.format(parsed)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        } else if (refInput.isNotBlank()) {
-                            Text("格式不正确", color = MaterialTheme.colorScheme.error)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Text("当前站立位置", style = MaterialTheme.typography.labelLarge)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    laneOptions.forEach { (label, off) ->
-                        FilterChip(
-                            selected = laneOffset == off,
-                            onClick = { laneOffset = off },
-                            label = { Text(label) },
-                        )
+                    Button(
+                        enabled = !locating,
+                        onClick = { launchWithPerm("measure") { startMeasure() } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("测一次当前桩位")
                     }
-                }
 
-                Button(
-                    enabled = parsed != null && !locating,
-                    onClick = {
-                        if (LocationHelper.hasPermission(ctx)) {
-                            startLocateAndCalibrate()
+                    if (measResult != null && lastLoc != null) {
+                        val loc = lastLoc!!
+                        val metersStr = String.format(Locale.US, "%.1f", measResult.chainageMeters)
+                        val kStr = Chainage.parse(metersStr)?.let { Chainage.format(it) } ?: metersStr
+                        val fullLabel = "${measResult.direction} $kStr"
+                        val offStr = if (measResult.offsetMeters >= 0.0) {
+                            "右偏 ${fmtNum(abs(measResult.offsetMeters))} m（上行幅）"
                         } else {
-                            permLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.ACCESS_FINE_LOCATION,
-                                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                                )
+                            "左偏 ${fmtNum(abs(measResult.offsetMeters))} m（下行幅）"
+                        }
+                        val src = if (loc.provider == LocationManager.GPS_PROVIDER) "卫星定位" else "网络定位"
+
+                        HorizontalDivider()
+                        Text(
+                            fullLabel,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("中线偏距：$offStr", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "定位精度：±${fmtNum(loc.accuracy.toDouble())} m · $src · ${fmtTime(lastMeasuredAt)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "WGS-84：${String.format(Locale.US, "%.6f", loc.latitude)}, ${String.format(Locale.US, "%.6f", loc.longitude)}\n" +
+                                "上海2000：X=${String.format(Locale.US, "%.3f", measResult.shanghaiX)}, Y=${String.format(Locale.US, "%.3f", measResult.shanghaiY)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (measResult.outOfLine) {
+                            Text(
+                                "提示：当前距 S36 线路中线超过 50m，可能不在主线上。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Filled.LocationOn, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("获取当前 GPS 并校准")
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(fullLabel))
+                                Toast.makeText(ctx, "已复制：$fullLabel", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("复制桩号") }
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-        dismissButton = {
-            if (cal != null) {
-                TextButton(onClick = {
-                    Repo.clearCalibration(projectId)
-                    Toast.makeText(ctx, "已清除校准", Toast.LENGTH_SHORT).show()
-                }) { Text("清除校准", color = MaterialTheme.colorScheme.error) }
+
+            // ---------- 卡片 2：现场单点校准 ----------
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("现场单点校准", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            if (cal != null) {
+                                "已校准：参考 ${cal.refChainage}（偏距 ${cal.refOffset}m）\n" +
+                                    "修正量 dN=${fmtNum(cal.dx)}m, dE=${fmtNum(cal.dy)}m\n" +
+                                    "校准时间：${fmtTime(cal.calibratedAt)}"
+                            } else {
+                                "当前未校准（默认按上海2000公开原点参数计算）。建议在现场站在已知公里桩/百米桩旁点一次校准，可消除十几米的固定原点平移误差。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = refInput,
+                        onValueChange = { refInput = it.trim() },
+                        label = { Text("当前已知桩号（米或K+m）") },
+                        placeholder = { Text("如 14000 或 K14+000") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        supportingText = {
+                            if (parsed != null) {
+                                Text("→ ${Chainage.format(parsed)}", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            } else if (refInput.isNotBlank()) {
+                                Text("格式不正确", color = MaterialTheme.colorScheme.error)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text("当前站立位置", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        laneOptions.forEach { (label, off) ->
+                            FilterChip(
+                                selected = laneOffset == off,
+                                onClick = { laneOffset = off },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Button(
+                        enabled = parsed != null && !locating,
+                        onClick = { launchWithPerm("calibrate") { startCalibrate() } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Filled.LocationOn, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("获取当前 GPS 并校准")
+                    }
+
+                    if (cal != null) {
+                        TextButton(
+                            onClick = {
+                                Repo.clearCalibration(projectId)
+                                Toast.makeText(ctx, "已清除校准", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.align(Alignment.End),
+                        ) { Text("清除校准", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
             }
-        },
-    )
+        }
+    }
 
     if (locating) {
         BusyDialog("正在获取 GPS 卫星定位…", onCancel = {
@@ -573,7 +788,7 @@ private fun GpsCalibrationDialog(projectId: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-fun SectionDialog(projectId: String, initial: Section?, onDismiss: () -> Unit) {
+fun SectionDialog(projectId: String, visaType: String, initial: Section?, onDismiss: () -> Unit) {
     var direction by remember { mutableStateOf(initial?.direction ?: Dict.directions[0]) }
     var start by remember { mutableStateOf(initial?.startKm ?: "") }
     var end by remember { mutableStateOf(initial?.endKm ?: "") }
@@ -625,7 +840,14 @@ fun SectionDialog(projectId: String, initial: Section?, onDismiss: () -> Unit) {
             TextButton(enabled = valid, onClick = {
                 if (initial == null) {
                     Repo.addSection(
-                        Section(projectId = projectId, direction = direction, startKm = start, endKm = end, remark = remark.trim())
+                        Section(
+                            projectId = projectId,
+                            visaType = visaType,
+                            direction = direction,
+                            startKm = start,
+                            endKm = end,
+                            remark = remark.trim(),
+                        )
                     )
                 } else {
                     Repo.updateSection(initial.copy(direction = direction, startKm = start, endKm = end, remark = remark.trim()))
@@ -635,85 +857,6 @@ fun SectionDialog(projectId: String, initial: Section?, onDismiss: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
-}
-
-// ======================= 签证类型 =======================
-@Composable
-fun VisaTypesScreen(nav: Nav, sectionId: String) {
-    val section = Repo.section(sectionId)
-    if (section == null) {
-        LaunchedEffect(Unit) { nav.back() }
-        return
-    }
-    val ctx = LocalContext.current
-    val dictTypes = Repo.visaTypes()
-    val itemsList = Repo.visaTypesForSection(sectionId)
-    var adding by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf<String?>(null) }
-
-    Scaffold(
-        topBar = { AppBar("选择签证类型", section.title, onBack = { nav.back() }) },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { adding = true },
-                icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("新建签证类型") },
-            )
-        },
-    ) { pad ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(pad),
-            contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(itemsList, key = { it }) { v ->
-                ItemCard(
-                    title = v,
-                    badge = "${Repo.countRecords(sectionId, v)} 条",
-                    onClick = { nav.go(Screen.Diseases(sectionId, v)) },
-                    onEdit = { editing = v },
-                    onDelete = if (v in dictTypes) {
-                        {
-                            if (dictTypes.size <= 1) {
-                                Toast.makeText(ctx, "至少保留 1 个签证类型", Toast.LENGTH_SHORT).show()
-                            } else {
-                                deleting = v
-                            }
-                        }
-                    } else null,
-                )
-            }
-        }
-    }
-
-    if (adding) {
-        TextInputDialog(
-            title = "新建签证类型",
-            label = "签证类型名称",
-            initial = "",
-            onConfirm = { Repo.addVisaType(it) },
-            onDismiss = { adding = false },
-        )
-    }
-    editing?.let { old ->
-        TextInputDialog(
-            title = "编辑签证类型",
-            label = "签证类型名称",
-            initial = old,
-            onConfirm = { newName -> Repo.renameVisaType(old, newName) },
-            onDismiss = { editing = null },
-        )
-    }
-    deleting?.let { v ->
-        ConfirmDialog(
-            title = "移除签证类型",
-            text = "确定将「$v」从签证类型列表中移除？（已录入的历史记录不会丢失）",
-            confirmText = "移除",
-            onConfirm = { Repo.deleteVisaType(v) },
-            onDismiss = { deleting = null },
-        )
-    }
 }
 
 // ======================= 病害类型（支持自定义 + 多病害汇总导出 Word） =======================

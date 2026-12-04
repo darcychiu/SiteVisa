@@ -13,6 +13,7 @@ data class Project(
 data class Section(
     val id: String = newId(),
     val projectId: String = "",
+    val visaType: String = "",
     val direction: String = "上行",
     val startKm: String = "",
     val endKm: String = "",

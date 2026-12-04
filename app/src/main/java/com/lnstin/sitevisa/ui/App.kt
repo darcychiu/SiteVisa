@@ -13,19 +13,21 @@ import androidx.compose.ui.graphics.Color
 
 sealed class Screen {
     data object Projects : Screen()
-    data class Sections(val projectId: String) : Screen()
-    data class VisaTypes(val sectionId: String) : Screen()
+    data class VisaTypes(val projectId: String) : Screen()
+    data class Sections(val projectId: String, val visaType: String) : Screen()
     data class Diseases(val sectionId: String, val visaType: String) : Screen()
     data class Records(val sectionId: String, val visaType: String, val disease: String) : Screen()
     data class EditRecord(val recordId: String) : Screen()
+    data class GpsTools(val projectId: String) : Screen()
 
     fun encode(): String = when (this) {
         Projects -> "P"
-        is Sections -> listOf("S", projectId).joinToString(SEP)
-        is VisaTypes -> listOf("V", sectionId).joinToString(SEP)
+        is VisaTypes -> listOf("V", projectId).joinToString(SEP)
+        is Sections -> listOf("S", projectId, visaType).joinToString(SEP)
         is Diseases -> listOf("D", sectionId, visaType).joinToString(SEP)
         is Records -> listOf("R", sectionId, visaType, disease).joinToString(SEP)
         is EditRecord -> listOf("E", recordId).joinToString(SEP)
+        is GpsTools -> listOf("G", projectId).joinToString(SEP)
     }
 
     companion object {
@@ -35,11 +37,12 @@ sealed class Screen {
             val p = s.split(SEP)
             return try {
                 when (p[0]) {
-                    "S" -> Sections(p[1])
                     "V" -> VisaTypes(p[1])
+                    "S" -> Sections(p[1], p.getOrElse(2) { com.lnstin.sitevisa.data.Dict.DEFAULT_VISA_TYPE })
                     "D" -> Diseases(p[1], p[2])
                     "R" -> Records(p[1], p[2], p[3])
                     "E" -> EditRecord(p[1])
+                    "G" -> GpsTools(p[1])
                     else -> Projects
                 }
             } catch (e: IndexOutOfBoundsException) {
@@ -88,10 +91,11 @@ fun App() {
 
     when (val s = stack.last()) {
         Screen.Projects -> ProjectsScreen(nav)
-        is Screen.Sections -> SectionsScreen(nav, s.projectId)
-        is Screen.VisaTypes -> VisaTypesScreen(nav, s.sectionId)
+        is Screen.VisaTypes -> VisaTypesScreen(nav, s.projectId)
+        is Screen.Sections -> SectionsScreen(nav, s.projectId, s.visaType)
         is Screen.Diseases -> DiseasesScreen(nav, s.sectionId, s.visaType)
         is Screen.Records -> RecordsScreen(nav, s.sectionId, s.visaType, s.disease)
         is Screen.EditRecord -> EditRecordScreen(nav, s.recordId)
+        is Screen.GpsTools -> GpsToolsScreen(nav, s.projectId)
     }
 }
