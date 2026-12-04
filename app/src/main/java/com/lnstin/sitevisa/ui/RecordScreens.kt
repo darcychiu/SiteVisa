@@ -163,7 +163,7 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
             Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "共 ${records.size} 条" +
-                        (if (total != null) "　合计${Dict.quantityLabel(disease)} ${fmtNum(total)} ${Dict.unitOf(disease)}" else ""),
+                        (if (total != null) "　合计${Repo.quantityLabel(disease)} ${fmtNum(total)} ${Repo.unitOf(disease)}" else ""),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -217,7 +217,7 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
                     fontWeight = FontWeight.Bold,
                 )
                 val detail = listOf(
-                    if (r.quantity.isNotBlank()) "${Dict.quantityLabel(r.diseaseType)} ${r.quantity}${Dict.unitOf(r.diseaseType)}" else "",
+                    if (r.quantity.isNotBlank()) "${Repo.quantityLabel(r.diseaseType)} ${r.quantity}${Repo.unitOf(r.diseaseType)}" else "",
                     r.method,
                 ).filter { it.isNotBlank() }.joinToString(" · ")
                 if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium)
@@ -473,7 +473,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                     quantity = v
                     Repo.updateRecord(recordId) { it.copy(quantity = v.trim()) }
                 },
-                label = { Text("${Dict.quantityLabel(disease)}（${Dict.unitOf(disease)}，可选）") },
+                label = { Text("${Repo.quantityLabel(disease)}（${Repo.unitOf(disease)}，可选）") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),

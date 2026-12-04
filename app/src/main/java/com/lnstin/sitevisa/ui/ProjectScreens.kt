@@ -645,24 +645,78 @@ fun VisaTypesScreen(nav: Nav, sectionId: String) {
         LaunchedEffect(Unit) { nav.back() }
         return
     }
-    Scaffold(topBar = { AppBar("选择签证类型", section.title, onBack = { nav.back() }) }) { pad ->
+    val ctx = LocalContext.current
+    val dictTypes = Repo.visaTypes()
+    val itemsList = Repo.visaTypesForSection(sectionId)
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+
+    Scaffold(
+        topBar = { AppBar("选择签证类型", section.title, onBack = { nav.back() }) },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { adding = true },
+                icon = { Icon(Icons.Filled.Add, null) },
+                text = { Text("新建签证类型") },
+            )
+        },
+    ) { pad ->
         LazyColumn(
             Modifier.fillMaxSize().padding(pad),
             contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(Dict.visaTypes) { v ->
+            items(itemsList, key = { it }) { v ->
                 ItemCard(
                     title = v,
                     badge = "${Repo.countRecords(sectionId, v)} 条",
                     onClick = { nav.go(Screen.Diseases(sectionId, v)) },
+                    onEdit = { editing = v },
+                    onDelete = if (v in dictTypes) {
+                        {
+                            if (dictTypes.size <= 1) {
+                                Toast.makeText(ctx, "至少保留 1 个签证类型", Toast.LENGTH_SHORT).show()
+                            } else {
+                                deleting = v
+                            }
+                        }
+                    } else null,
                 )
             }
         }
     }
+
+    if (adding) {
+        TextInputDialog(
+            title = "新建签证类型",
+            label = "签证类型名称",
+            initial = "",
+            onConfirm = { Repo.addVisaType(it) },
+            onDismiss = { adding = false },
+        )
+    }
+    editing?.let { old ->
+        TextInputDialog(
+            title = "编辑签证类型",
+            label = "签证类型名称",
+            initial = old,
+            onConfirm = { newName -> Repo.renameVisaType(old, newName) },
+            onDismiss = { editing = null },
+        )
+    }
+    deleting?.let { v ->
+        ConfirmDialog(
+            title = "移除签证类型",
+            text = "确定将「$v」从签证类型列表中移除？（已录入的历史记录不会丢失）",
+            confirmText = "移除",
+            onConfirm = { Repo.deleteVisaType(v) },
+            onDismiss = { deleting = null },
+        )
+    }
 }
 
-// ======================= 病害类型（支持多病害汇总导出 Word） =======================
+// ======================= 病害类型（支持自定义 + 多病害汇总导出 Word） =======================
 @Composable
 fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     val section = Repo.section(sectionId)
@@ -673,7 +727,12 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val dictDiseases = Repo.diseasesFor(visaType)
+    val itemsList = Repo.diseasesForSection(sectionId, visaType)
     val totalInSection = Repo.countRecords(sectionId, visaType)
+    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
     var showMultiExport by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var exportResult by remember { mutableStateOf<ExportResult?>(null) }
@@ -681,7 +740,7 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     Scaffold(
         topBar = {
             AppBar(
-                "选择病害类型",
+                "选择病害/子类型",
                 "${section.title} · $visaType",
                 onBack = { nav.back() },
                 actions = {
@@ -696,26 +755,71 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
                 },
             )
         },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { adding = true },
+                icon = { Icon(Icons.Filled.Add, null) },
+                text = { Text("新建类型") },
+            )
+        },
     ) { pad ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(pad),
-            contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(Dict.diseaseTypes) { d ->
-                ItemCard(
-                    title = d,
-                    badge = "${Repo.countRecords(sectionId, visaType, d)} 条",
-                    onClick = { nav.go(Screen.Records(sectionId, visaType, d)) },
-                )
+        if (itemsList.isEmpty()) {
+            Column(Modifier.padding(pad)) { EmptyHint("暂无病害/子类型\n点击右下角「新建类型」添加") }
+        } else {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(pad),
+                contentPadding = listPadding,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(itemsList, key = { it }) { d ->
+                    ItemCard(
+                        title = d,
+                        subtitle = "${Repo.quantityLabel(d)}（${Repo.unitOf(d)}）",
+                        badge = "${Repo.countRecords(sectionId, visaType, d)} 条",
+                        onClick = { nav.go(Screen.Records(sectionId, visaType, d)) },
+                        onEdit = { editing = d },
+                        onDelete = if (d in dictDiseases) {
+                            { deleting = d }
+                        } else null,
+                    )
+                }
             }
         }
+    }
+
+    if (adding) {
+        DiseaseTypeDialog(
+            initialName = null,
+            initialLabel = "工程量",
+            initialUnit = "㎡",
+            onConfirm = { name, label, unit -> Repo.addDiseaseType(visaType, name, label, unit) },
+            onDismiss = { adding = false },
+        )
+    }
+    editing?.let { old ->
+        DiseaseTypeDialog(
+            initialName = old,
+            initialLabel = Repo.quantityLabel(old),
+            initialUnit = Repo.unitOf(old),
+            onConfirm = { newName, label, unit -> Repo.updateDiseaseType(visaType, old, newName, label, unit) },
+            onDismiss = { editing = null },
+        )
+    }
+    deleting?.let { d ->
+        ConfirmDialog(
+            title = "移除类型",
+            text = "确定将「$d」从列表中移除？（已录入的历史记录不会丢失）",
+            confirmText = "移除",
+            onConfirm = { Repo.deleteDiseaseType(visaType, d) },
+            onDismiss = { deleting = null },
+        )
     }
 
     if (showMultiExport) {
         MultiDiseaseExportDialog(
             sectionId = sectionId,
             visaType = visaType,
+            diseases = itemsList,
             onExport = { groups ->
                 showMultiExport = false
                 scope.launch {
@@ -739,24 +843,96 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
 }
 
 @Composable
+private fun DiseaseTypeDialog(
+    initialName: String?,
+    initialLabel: String,
+    initialUnit: String,
+    onConfirm: (name: String, label: String, unit: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember { mutableStateOf(initialName ?: "") }
+    var label by remember { mutableStateOf(initialLabel) }
+    var unit by remember { mutableStateOf(initialUnit) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initialName == null) "新建类型" else "编辑类型") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("类型名称（必填）") },
+                    placeholder = { Text("如 伸缩缝修补 / 桥面铺装") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("工程量名称") },
+                    placeholder = { Text("如 面积 / 长度 / 工程量") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = unit,
+                    onValueChange = { unit = it },
+                    label = { Text("计量单位") },
+                    placeholder = { Text("如 ㎡ / m / m³") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Dict.commonUnits.forEach { u ->
+                        FilterChip(
+                            selected = unit.trim() == u,
+                            onClick = { unit = u },
+                            label = { Text(u) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    onConfirm(name.trim(), label.trim().ifEmpty { "工程量" }, unit.trim().ifEmpty { "㎡" })
+                    onDismiss()
+                },
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
 private fun MultiDiseaseExportDialog(
     sectionId: String,
     visaType: String,
+    diseases: List<String>,
     onExport: (List<Pair<String, List<Record>>>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val groupsMap = remember(sectionId, visaType) {
-        Dict.diseaseTypes.associateWith { d ->
+    val groupsMap = remember(sectionId, visaType, diseases) {
+        diseases.associateWith { d ->
             Repo.recordsOf(sectionId, visaType, d).filter { Chainage.parse(it.chainage) != null || it.photos.isNotEmpty() }
         }
     }
-    val checked = remember(sectionId, visaType) {
+    val checked = remember(sectionId, visaType, diseases) {
         mutableStateMapOf<String, Boolean>().apply {
-            Dict.diseaseTypes.forEach { d -> put(d, (groupsMap[d]?.size ?: 0) > 0) }
+            diseases.forEach { d -> put(d, (groupsMap[d]?.size ?: 0) > 0) }
         }
     }
-    val selectedGroups = Dict.diseaseTypes.mapNotNull { d ->
+    val selectedGroups = diseases.mapNotNull { d ->
         val list = groupsMap[d].orEmpty()
         if (checked[d] == true && list.isNotEmpty()) d to list else null
     }
@@ -764,17 +940,17 @@ private fun MultiDiseaseExportDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("勾选要汇总的病害") },
+        title = { Text("勾选要汇总的类型") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("已选 ${selectedGroups.size} 类，共 $selectedCount 条", style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = {
-                        Dict.diseaseTypes.forEach { d -> checked[d] = (groupsMap[d]?.size ?: 0) > 0 }
+                        diseases.forEach { d -> checked[d] = (groupsMap[d]?.size ?: 0) > 0 }
                     }) { Text("全选有记录") }
                 }
                 Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    Dict.diseaseTypes.forEach { d ->
+                    diseases.forEach { d ->
                         val n = groupsMap[d]?.size ?: 0
                         Row(
                             Modifier.fillMaxWidth()
@@ -807,7 +983,7 @@ private fun MultiDiseaseExportDialog(
                 enabled = selectedCount > 0,
                 onClick = {
                     if (selectedGroups.isEmpty()) {
-                        Toast.makeText(ctx, "请至少勾选一类有记录的病害", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, "请至少勾选一类有记录的类型", Toast.LENGTH_SHORT).show()
                     } else {
                         onExport(selectedGroups)
                     }

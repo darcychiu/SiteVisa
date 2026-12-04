@@ -56,34 +56,45 @@ data class GpsCalibration(
     val calibratedAt: Long = 0L,
 )
 
+data class DiseaseSpec(
+    val label: String = "工程量",
+    val unit: String = "㎡",
+)
+
 data class AppData(
     val projects: List<Project> = emptyList(),
     val sections: List<Section> = emptyList(),
     val records: List<Record> = emptyList(),
+    val visaTypes: List<String> = Dict.defaultVisaTypes,
+    val diseasesByVisaType: Map<String, List<String>> = emptyMap(),
+    val diseaseSpecs: Map<String, DiseaseSpec> = emptyMap(),
     val photoTypes: List<String> = Dict.defaultPhotoTypes,
     val methodsByDisease: Map<String, List<String>> = emptyMap(),
     val gpsCalibrations: Map<String, GpsCalibration> = emptyMap(),
 )
 
-/** 字典：签证类型 / 病害类型 / 默认照片类型与处置方式 */
+/** 字典：默认签证类型 / 病害类型 / 照片类型 / 处置方式 */
 object Dict {
     const val DEFAULT_PROJECT = "S36亭枫高速公路长周期综合养护工程（2025-2033年）"
+    const val DEFAULT_VISA_TYPE = "路面病害处置"
 
     val directions = listOf("上行", "下行")
-    val visaTypes = listOf("路面病害处置")
-    val diseaseTypes = listOf("路面裂缝", "坑槽", "龟裂/网裂", "车辙", "沉陷")
+    val defaultVisaTypes = listOf(DEFAULT_VISA_TYPE)
+    val defaultDiseaseTypes = listOf("路面裂缝", "坑槽", "龟裂/网裂", "车辙", "沉陷")
+    val commonUnits = listOf("㎡", "m", "m³", "处", "块", "个", "套")
     val corePhotoTypes = listOf("铣刨前", "铣刨后", "处置")
     val defaultPhotoTypes = listOf("铣刨前", "铣刨后", "处置", "举牌确认", "其他")
 
-    fun unitOf(disease: String): String = when (disease) {
+    fun defaultUnitOf(disease: String): String = when (disease) {
         "路面裂缝", "车辙" -> "m"
         else -> "㎡"
     }
 
-    fun quantityLabel(disease: String): String = when (disease) {
+    fun defaultQuantityLabel(disease: String): String = when (disease) {
         "路面裂缝" -> "裂缝长度"
         "车辙" -> "长度"
-        else -> "面积"
+        "坑槽", "龟裂/网裂", "沉陷" -> "面积"
+        else -> "工程量"
     }
 
     fun defaultMethods(disease: String): List<String> = when (disease) {
@@ -91,6 +102,7 @@ object Dict {
         "坑槽" -> listOf("挖补", "铣刨加铺", "冷补")
         "龟裂/网裂" -> listOf("铣刨加铺", "挖补", "贴缝")
         "车辙" -> listOf("铣刨加铺", "微表处")
-        else -> listOf("铣刨加铺", "挖补", "注浆")
+        "沉陷" -> listOf("铣刨加铺", "挖补", "注浆")
+        else -> listOf("铣刨加铺", "挖补", "灌缝", "修补")
     }
 }

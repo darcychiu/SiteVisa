@@ -184,8 +184,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
         disease: String,
         records: List<Record>,
     ) {
-        val unit = Dict.unitOf(disease)
-        val qLabel = Dict.quantityLabel(disease)
+        val unit = Repo.unitOf(disease)
+        val qLabel = Repo.quantityLabel(disease)
         val total = totalQuantity(records)
 
         body.append(para(run("现场签证记录", bold = true, size = 36), align = "center", after = 120))
@@ -239,7 +239,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
         }.joinToString(""), isHeader = true))
         groups.forEachIndexed { idx, (dis, recs) ->
             val t = totalQuantity(recs)
-            val qtyStr = if (t != null) "${fmtNum(t)} ${Dict.unitOf(dis)}" else "—"
+            val qtyStr = if (t != null) "${fmtNum(t)} ${Repo.unitOf(dis)}" else "—"
             val vals = listOf("${idx + 1}", dis, "${recs.size}", qtyStr)
             ovSb.append(row(vals.mapIndexed { j, v ->
                 cell(para(run(v, size = 18), align = "center"), ovW[j])
@@ -276,8 +276,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
     }
 
     private fun appendDiseaseSummaryTable(body: StringBuilder, disease: String, records: List<Record>) {
-        val unit = Dict.unitOf(disease)
-        val qLabel = Dict.quantityLabel(disease)
+        val unit = Repo.unitOf(disease)
+        val qLabel = Repo.quantityLabel(disease)
         val total = totalQuantity(records)
         val sumW = listOf(800, 1100, 2000, 1300, 1500, 1338, 1600)
         val header = listOf("序号", "线路方向", "里程桩号", "$qLabel($unit)", "处置方式", "照片(前/后/处)", "备注")
@@ -307,8 +307,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
     }
 
     private fun appendRecordDetails(body: StringBuilder, disease: String, records: List<Record>) {
-        val unit = Dict.unitOf(disease)
-        val qLabel = Dict.quantityLabel(disease)
+        val unit = Repo.unitOf(disease)
+        val qLabel = Repo.quantityLabel(disease)
         val colW = listOf(3212, 3213, 3213)
         records.forEachIndexed { i, r ->
             val extras = listOf(

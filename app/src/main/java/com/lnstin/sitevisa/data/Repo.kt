@@ -49,12 +49,16 @@ object Repo {
         if (!dataFile.exists()) return AppData()
         return try {
             val d = gson.fromJson(dataFile.readText(), AppData::class.java) ?: AppData()
-            val types = d.photoTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            val vTypes = d.visaTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            val pTypes = d.photoTypes?.filter { it.isNotBlank() }?.distinct().orEmpty()
             AppData(
                 projects = d.projects ?: emptyList(),
                 sections = d.sections ?: emptyList(),
                 records = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r },
-                photoTypes = if (types.isEmpty()) Dict.defaultPhotoTypes else types,
+                visaTypes = if (vTypes.isEmpty()) Dict.defaultVisaTypes else vTypes,
+                diseasesByVisaType = d.diseasesByVisaType ?: emptyMap(),
+                diseaseSpecs = d.diseaseSpecs ?: emptyMap(),
+                photoTypes = if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes,
                 methodsByDisease = d.methodsByDisease ?: emptyMap(),
                 gpsCalibrations = d.gpsCalibrations ?: emptyMap(),
             )
@@ -124,6 +128,136 @@ object Repo {
     fun deleteSection(id: String) {
         deleteRecordsWhere { it.sectionId == id }
         update { d -> d.copy(sections = d.sections.filter { it.id != id }) }
+    }
+
+    // ---------------- 签证类型字典 ----------------
+    fun visaTypes(): List<String> = data.visaTypes.ifEmpty { Dict.defaultVisaTypes }
+
+    fun visaTypesForSection(sectionId: String): List<String> {
+        val fromRecords = data.records.filter { it.sectionId == sectionId }.map { it.visaType }.filter { it.isNotBlank() }
+        return (visaTypes() + fromRecords).distinct()
+    }
+
+    fun addVisaType(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        update { d ->
+            val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
+            if (n in cur) d else d.copy(visaTypes = cur + n)
+        }
+    }
+
+    fun renameVisaType(oldName: String, newName: String) {
+        val n = newName.trim()
+        if (n.isEmpty() || n == oldName) return
+        update { d ->
+            val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
+            val next = if (oldName in cur) {
+                cur.map { if (it == oldName) n else it }.distinct()
+            } else {
+                (cur + n).distinct()
+            }
+            val oldDiseases = d.diseasesByVisaType[oldName]
+                ?: if (oldName == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val existingNew = d.diseasesByVisaType[n].orEmpty()
+            val mergedDiseases = (existingNew + oldDiseases).distinct()
+            val nextMap = (d.diseasesByVisaType - oldName) + (n to mergedDiseases)
+            val updatedRecords = d.records.map { r ->
+                if (r.visaType == oldName) r.copy(visaType = n) else r
+            }
+            d.copy(visaTypes = next, diseasesByVisaType = nextMap, records = updatedRecords)
+        }
+    }
+
+    fun deleteVisaType(name: String) {
+        update { d ->
+            val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
+            if (cur.size <= 1) d else d.copy(visaTypes = cur.filter { it != name })
+        }
+    }
+
+    // ---------------- 病害类型与计量单位 ----------------
+    fun diseasesFor(visaType: String): List<String> =
+        data.diseasesByVisaType[visaType]
+            ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+
+    fun diseasesForSection(sectionId: String, visaType: String): List<String> {
+        val fromRecords = data.records
+            .filter { it.sectionId == sectionId && it.visaType == visaType }
+            .map { it.diseaseType }
+            .filter { it.isNotBlank() }
+        return (diseasesFor(visaType) + fromRecords).distinct()
+    }
+
+    fun unitOf(disease: String): String =
+        data.diseaseSpecs[disease]?.unit?.ifBlank { null } ?: Dict.defaultUnitOf(disease)
+
+    fun quantityLabel(disease: String): String =
+        data.diseaseSpecs[disease]?.label?.ifBlank { null } ?: Dict.defaultQuantityLabel(disease)
+
+    fun addDiseaseType(visaType: String, name: String, label: String, unit: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        val spec = DiseaseSpec(
+            label = label.trim().ifEmpty { "工程量" },
+            unit = unit.trim().ifEmpty { "㎡" },
+        )
+        update { d ->
+            val cur = d.diseasesByVisaType[visaType]
+                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val nextList = if (n in cur) cur else cur + n
+            d.copy(
+                diseasesByVisaType = d.diseasesByVisaType + (visaType to nextList),
+                diseaseSpecs = d.diseaseSpecs + (n to spec),
+            )
+        }
+    }
+
+    fun updateDiseaseType(visaType: String, oldName: String, newName: String, label: String, unit: String) {
+        val n = newName.trim()
+        if (n.isEmpty()) return
+        val spec = DiseaseSpec(
+            label = label.trim().ifEmpty { "工程量" },
+            unit = unit.trim().ifEmpty { "㎡" },
+        )
+        update { d ->
+            val cur = d.diseasesByVisaType[visaType]
+                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            val nextList = if (oldName in cur) {
+                cur.map { if (it == oldName) n else it }.distinct()
+            } else {
+                (cur + n).distinct()
+            }
+            var nextSpecs = d.diseaseSpecs
+            if (n != oldName) nextSpecs = nextSpecs - oldName
+            nextSpecs = nextSpecs + (n to spec)
+
+            var nextMethods = d.methodsByDisease
+            var nextRecords = d.records
+            if (n != oldName) {
+                val oldMethods = nextMethods[oldName]
+                if (oldMethods != null) {
+                    nextMethods = (nextMethods - oldName) + (n to ((nextMethods[n].orEmpty() + oldMethods).distinct()))
+                }
+                nextRecords = nextRecords.map { r ->
+                    if (r.visaType == visaType && r.diseaseType == oldName) r.copy(diseaseType = n) else r
+                }
+            }
+            d.copy(
+                diseasesByVisaType = d.diseasesByVisaType + (visaType to nextList),
+                diseaseSpecs = nextSpecs,
+                methodsByDisease = nextMethods,
+                records = nextRecords,
+            )
+        }
+    }
+
+    fun deleteDiseaseType(visaType: String, name: String) {
+        update { d ->
+            val cur = d.diseasesByVisaType[visaType]
+                ?: if (visaType == Dict.DEFAULT_VISA_TYPE) Dict.defaultDiseaseTypes else emptyList()
+            d.copy(diseasesByVisaType = d.diseasesByVisaType + (visaType to cur.filter { it != name }))
+        }
     }
 
     // ---------------- 记录 ----------------
