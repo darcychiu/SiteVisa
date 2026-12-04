@@ -52,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -530,7 +529,7 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
     var lastLoc by remember { mutableStateOf<Location?>(null) }
     var lastMeasuredAt by remember { mutableLongStateOf(0L) }
     var refInput by remember { mutableStateOf("") }
-    var laneOffset by remember { mutableDoubleStateOf(5.5) }
+    var offsetInput by remember { mutableStateOf("5.5") }
     var pendingAction by remember { mutableStateOf<String?>(null) }
     var locating by remember { mutableStateOf(false) }
     var cancelLocate by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -559,8 +558,13 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
 
     fun startCalibrate() {
         val meters = Chainage.parse(refInput)
+        val off = offsetInput.trim().toDoubleOrNull()
         if (meters == null) {
             Toast.makeText(ctx, "请先输入当前站立的已知桩号", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (off == null) {
+            Toast.makeText(ctx, "请输入正确的站立位置横距", Toast.LENGTH_SHORT).show()
             return
         }
         locating = true
@@ -573,7 +577,7 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
                     loc.latitude,
                     loc.longitude,
                     meters.toDouble(),
-                    laneOffset,
+                    off,
                 )
                 Repo.saveCalibration(projectId, newCal)
                 lastLoc = loc
@@ -617,13 +621,16 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
     }
 
     val parsed = Chainage.parse(refInput)
+    val parsedOffset = offsetInput.trim().toDoubleOrNull()
     val measResult = remember(lastLoc, cal) {
         lastLoc?.let { S36Alignment.project(it.latitude, it.longitude, cal) }
     }
     val laneOptions = listOf(
-        "上行行车道 (+5.5m)" to 5.5,
-        "道路中线 (0m)" to 0.0,
-        "下行行车道 (-5.5m)" to -5.5,
+        "上行硬路肩边 (+12.25m)" to "12.25",
+        "上行行车道 (+5.5m)" to "5.5",
+        "道路中线 (0m)" to "0",
+        "下行行车道 (-5.5m)" to "-5.5",
+        "下行硬路肩边 (-12.25m)" to "-12.25",
     )
 
     Scaffold(
@@ -712,7 +719,7 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
                     ) {
                         Text(
                             if (cal != null) {
-                                "已校准：参考 ${cal.refChainage}（偏距 ${cal.refOffset}m）\n" +
+                                "已校准：参考 ${cal.refChainage}（横距 ${cal.refOffset}m）\n" +
                                     "修正量 dN=${fmtNum(cal.dx)}m, dE=${fmtNum(cal.dy)}m\n" +
                                     "校准时间：${fmtTime(cal.calibratedAt)}"
                             } else {
@@ -740,22 +747,40 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
                         modifier = Modifier.fillMaxWidth(),
                     )
 
-                    Text("当前站立位置", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(
+                        value = offsetInput,
+                        onValueChange = { offsetInput = it },
+                        label = { Text("站立位置横距（米，上行/右为正，下行/左为负）") },
+                        placeholder = { Text("如 12.25、5.5、0、-12.25") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                        isError = offsetInput.isNotBlank() && parsedOffset == null,
+                        supportingText = {
+                            when {
+                                parsedOffset == null -> Text("请输入有效数字（如 12.25 或 -12.25）", color = MaterialTheme.colorScheme.error)
+                                parsedOffset > 0.0 -> Text("→ 右偏（上行幅） ${fmtNum(parsedOffset)} m", color = MaterialTheme.colorScheme.primary)
+                                parsedOffset < 0.0 -> Text("→ 左偏（下行幅） ${fmtNum(abs(parsedOffset))} m", color = MaterialTheme.colorScheme.primary)
+                                else -> Text("→ 道路中线（0 m）", color = MaterialTheme.colorScheme.primary)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        laneOptions.forEach { (label, off) ->
+                        laneOptions.forEach { (label, valStr) ->
                             FilterChip(
-                                selected = laneOffset == off,
-                                onClick = { laneOffset = off },
+                                selected = parsedOffset != null && valStr.toDoubleOrNull() == parsedOffset,
+                                onClick = { offsetInput = valStr },
                                 label = { Text(label) },
                             )
                         }
                     }
 
                     Button(
-                        enabled = parsed != null && !locating,
+                        enabled = parsed != null && parsedOffset != null && !locating,
                         onClick = { launchWithPerm("calibrate") { startCalibrate() } },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
