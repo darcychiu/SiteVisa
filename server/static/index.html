@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>现场签证记录 2.0 · 电脑协作端</title>
+<style>
+  :root {
+    --primary: #1565c0;
+    --primary-light: #e8f0fe;
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --border: #dfe4ec;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --danger: #c62828;
+    --ok: #2e7d32;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
+  button, input, select, textarea { font: inherit; }
+  .hidden { display: none !important; }
+
+  /* Login */
+  .login-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+  .login-card { width: 100%; max-width: 380px; background: var(--card); border-radius: 12px; padding: 28px; box-shadow: 0 8px 30px rgba(0,0,0,.08); }
+  .login-card h1 { margin: 0 0 6px; font-size: 22px; color: var(--primary); }
+  .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; }
+  .field input, .field select, .field textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; outline: none; background: #fff; }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--primary); }
+  .btn { border: none; border-radius: 8px; padding: 9px 14px; cursor: pointer; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #0d47a1; }
+  .btn-outline { background: #fff; border: 1px solid var(--border); color: var(--text); }
+  .btn-outline:hover { background: #f9fafb; }
+  .btn-danger { background: #ffebee; color: var(--danger); }
+  .btn-sm { padding: 5px 10px; font-size: 12px; }
+  .err { color: var(--danger); font-size: 13px; margin-top: 8px; }
+
+  /* App Shell */
+  .topbar { height: 54px; background: var(--primary); color: #fff; display: flex; align-items: center; padding: 0 18px; gap: 14px; position: sticky; top: 0; z-index: 20; }
+  .topbar .brand { font-size: 17px; font-weight: 700; }
+  .topbar .spacer { flex: 1; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.18); }
+  .pill.live { background: #2e7d32; }
+  .pill.admin { background: #ffb300; color: #111; font-weight: 700; }
+  .topbar .btn-top { background: rgba(255,255,255,.16); color: #fff; border: none; border-radius: 6px; padding: 6px 11px; cursor: pointer; font-size: 12px; }
+  .topbar .btn-top:hover { background: rgba(255,255,255,.28); }
+
+  .layout { display: grid; grid-template-columns: 310px 1fr; min-height: calc(100vh - 54px); }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+
+  .sidebar { background: var(--card); border-right: 1px solid var(--border); padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+  .side-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; color: var(--muted); }
+  .sec-list { display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 300px); overflow-y: auto; }
+  .sec-item { border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sec-item.active { border-color: var(--primary); background: var(--primary-light); }
+  .sec-item .title { font-weight: 600; font-size: 14px; }
+  .sec-item .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  .main { padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .toolbar { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .toolbar .title-block { flex: 1; min-width: 220px; }
+  .toolbar h2 { margin: 0; font-size: 18px; }
+  .toolbar .meta { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--border); background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
+  .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); font-weight: 600; }
+
+  .rec-list { display: flex; flex-direction: column; gap: 10px; }
+  .rec-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .rec-top { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .idx-badge { width: 28px; height: 28px; border-radius: 50%; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; flex-shrink: 0; }
+  .rec-main { flex: 1; min-width: 200px; }
+  .rec-title { font-size: 16px; font-weight: 700; }
+  .rec-sub { font-size: 13px; color: var(--text); margin-top: 3px; }
+  .rec-attr { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .photo-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .thumb-box { width: 96px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #f3f4f6; cursor: pointer; position: relative; }
+  .thumb-box img { width: 96px; height: 78px; object-fit: cover; display: block; }
+  .thumb-box .tag { font-size: 11px; text-align: center; padding: 2px 4px; background: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .empty { text-align: center; padding: 48px 20px; color: var(--muted); background: var(--card); border: 1px dashed var(--border); border-radius: 10px; }
+
+  /* Modal */
+  .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.48); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+  .modal { background: #fff; border-radius: 12px; width: 100%; max-width: 560px; max-height: 90vh; overflow-y: auto; padding: 20px; box-shadow: 0 12px 36px rgba(0,0,0,.22); }
+  .modal h3 { margin: 0 0 14px; font-size: 17px; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .hint { font-size: 12px; color: var(--primary); margin-top: 4px; font-weight: 600; }
+  .viewer-img { max-width: 100%; max-height: 68vh; display: block; margin: 0 auto; border-radius: 8px; background: #111; }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login-wrap">
+  <div class="login-card">
+    <h1>现场签证记录 2.0</h1>
+    <p>请输入姓名与团队口令登录电脑协作端</p>
+    <div class="field">
+      <label>姓名</label>
+      <input id="loginName" type="text" placeholder="请输入您的姓名" />
+    </div>
+    <div class="field">
+      <label>口令</label>
+      <input id="loginPass" type="password" placeholder="请输入团队口令或管理员口令" />
+    </div>
+    <button id="loginBtn" class="btn btn-primary" style="width:100%;justify-content:center">登录</button>
+    <div id="loginErr" class="err hidden"></div>
+  </div>
+</div>
+
+<div id="appView" class="hidden">
+  <div class="topbar">
+    <div class="brand">现场签证记录 2.0</div>
+    <span id="wsBadge" class="pill">连接中…</span>
+    <div class="spacer"></div>
+    <span id="userBadge" class="pill"></span>
+    <span id="roleBadge" class="pill hidden">管理员</span>
+    <button id="refreshBtn" class="btn-top">立即同步</button>
+    <button id="logoutBtn" class="btn-top">退出</button>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div>
+        <div class="side-head">
+          <span>工程项目</span>
+          <div style="display:flex;gap:4px">
+            <button id="addProjBtn" class="btn btn-outline btn-sm">+ 新建</button>
+            <button id="editProjBtn" class="btn btn-outline btn-sm">改名</button>
+            <button id="delProjBtn" class="btn btn-danger btn-sm">删</button>
+          </div>
+        </div>
+        <div class="field" style="margin:8px 0 0">
+          <select id="projSelect"></select>
+        </div>
+      </div>
+
+      <div>
+        <div class="side-head"><span>签证类型</span></div>
+        <div class="field" style="margin:8px 0 0">
+          <select id="visaSelect"></select>
+        </div>
+      </div>
+
+      <div style="flex:1;display:flex;flex-direction:column;min-height:0">
+        <div class="side-head" style="margin-bottom:8px">
+          <span>施工段落</span>
+          <button id="addSecBtn" class="btn btn-outline btn-sm">+ 新建段落</button>
+        </div>
+        <div id="secList" class="sec-list"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="toolbar">
+        <div class="title-block">
+          <h2 id="mainTitle">请选择或新建段落</h2>
+          <div id="mainMeta" class="meta">实时同步团队现场录入数据</div>
+        </div>
+        <button id="newRecBtn" class="btn btn-primary hidden">+ 新建记录</button>
+        <button id="exportBtn" class="btn btn-outline hidden">勾选导出 Word</button>
+      </div>
+      <div id="diseaseChips" class="chips hidden"></div>
+      <div id="recList" class="rec-list"></div>
+    </main>
+  </div>
+</div>
+
+<!-- Modal Container -->
+<div id="modalBg" class="modal-bg hidden">
+  <div id="modalBody" class="modal"></div>
+</div>
+
+<script>
+const DEFAULT_VISA_TYPES = ["路面病害处置", "桥梁病害处置", "路基与排水病害处置", "交安及附属设施处置"];
+const DEFAULT_DISEASES = {
+  "路面病害处置": ["路面裂缝","坑槽","龟裂/网裂","车辙","沉陷","拥包/推移","松散/麻面","泛油","修补损坏","桥头跳车","路面唧浆"],
+  "桥梁病害处置": ["伸缩缝损坏","桥面铺装破损","混凝土破损/露筋","梁板/墩台裂缝","支座病害","泄水孔/排水管堵塞损坏","桥面护栏损坏"],
+  "路基与排水病害处置": ["边坡滑塌/水毁","边沟/排水沟破损","路肩/路缘石损坏","挡土墙/护面墙病害"],
+  "交安及附属设施处置": ["波形护栏损坏","标线磨损/缺失","交通标志/轮廓标损坏","防眩板/隔离栅损坏","声屏障损坏"],
+};
+const DEFAULT_PHOTO_TYPES = ["铣刨前", "铣刨后", "处置", "举牌确认", "其他"];
+const DEFAULT_UNITS = {"路面裂缝":"m","车辙":"m","伸缩缝损坏":"m","梁板/墩台裂缝":"m","桥面护栏损坏":"m","边沟/排水沟破损":"m","路肩/路缘石损坏":"m","波形护栏损坏":"m","支座病害":"个","泄水孔/排水管堵塞损坏":"处","交通标志/轮廓标损坏":"处","防眩板/隔离栅损坏":"处"};
+const DEFAULT_METHODS = {
+  "路面裂缝":["开槽灌缝","贴缝","压力灌缝","防裂贴+铣刨加铺","局部铣刨加铺"],
+  "坑槽":["热料挖补","冷料修补","铣刨加铺","基层补强+面层重铺"],
+  "龟裂/网裂":["单层铣刨加铺","双层铣刨加铺","基层换填+面层重铺","贴缝处治"],
+  "车辙":["铣刨加铺","微表处","精铣刨","上面层罩面"],
+  "沉陷":["铣刨加铺调平","基层注浆加固","挖除换填+重铺","热沥青填补调平"],
+};
+
+const state = {
+  token: localStorage.getItem("sv_token") || "",
+  userName: localStorage.getItem("sv_name") || "",
+  role: localStorage.getItem("sv_role") || "member",
+  seq: 0,
+  projects: new Map(),
+  sections: new Map(),
+  records: new Map(),
+  photos: new Map(),
+  dicts: {},
+  selectedProjectId: localStorage.getItem("sv_proj") || "",
+  selectedVisaType: localStorage.getItem("sv_visa") || DEFAULT_VISA_TYPES[0],
+  selectedSectionId: localStorage.getItem("sv_sec") || "",
+  selectedDisease: "",
+  ws: null,
+  wsTimer: null,
+};
+
+const $ = id => document.getElementById(id);
+
+function uuid() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+    const r = Math.random() * 16 | 0;
+    return (c === "x" ? r : (r & 0x3 | 0x8)).toString(16);
+  });
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, m => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+}
+
+function parseChainage(raw) {
+  let s = String(raw || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (s.startsWith("K")) s = s.slice(1);
+  if (!s) return null;
+  if (s.includes("+")) {
+    const p = s.split("+");
+    if (p.length !== 2 || !p[0] || !p[1]) return null;
+    const km = Number(p[0]), m = Number(p[1]);
+    if (!Number.isFinite(km) || !Number.isFinite(m) || m < 0 || m >= 1000) return null;
+    return km * 1000 + m;
+  }
+  const n = Number(s);
+  return (Number.isFinite(n) && n >= 0) ? n : null;
+}
+
+function fmtChainage(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "（未录入桩号）";
+  const mVal = parseChainage(s);
+  if (mVal === null) return s;
+  const km = Math.floor(mVal / 1000);
+  const rest = +(mVal - km * 1000).toFixed(4);
+  const parts = String(rest).split(".");
+  return `K${km}+${parts[0].padStart(3, "0")}${parts[1] ? "." + parts[1] : ""}`;
+}
+
+function fmtTime(ms) {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function unitOf(disease) {
+  return state.dicts.diseaseSpecs?.[disease]?.unit || DEFAULT_UNITS[disease] || "㎡";
+}
+
+function labelOf(disease) {
+  return state.dicts.diseaseSpecs?.[disease]?.label || (disease === "路面裂缝" ? "裂缝长度" : "工程量");
+}
+
+function photoTypes() {
+  return state.dicts.photoTypes?.length ? state.dicts.photoTypes : DEFAULT_PHOTO_TYPES;
+}
+
+function visaTypesList() {
+  const base = state.dicts.visaTypes?.length ? state.dicts.visaTypes : DEFAULT_VISA_TYPES;
+  const extra = [];
+  for (const s of state.sections.values()) if (!s.deletedAt && s.visaType) extra.push(s.visaType);
+  return [...new Set([...base, ...extra])];
+}
+
+function diseasesForVisa(vt) {
+  const base = state.dicts.diseasesByVisaType?.[vt] || DEFAULT_DISEASES[vt] || [];
+  const extra = [];
+  for (const r of state.records.values()) {
+    if (!r.deletedAt && r.sectionId === state.selectedSectionId && r.visaType === vt && r.diseaseType) {
+      extra.push(r.diseaseType);
+    }
+  }
+  return [...new Set([...base, ...extra])];
+}
+
+function methodsForDisease(d) {
+  return state.dicts.methodsByDisease?.[d] || DEFAULT_METHODS[d] || ["铣刨加铺", "挖补", "灌缝", "修补"];
+}
+
+function canDelete(createdBy) {
+  return state.role === "admin" || !createdBy || createdBy === state.userName;
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (state.token) headers["Authorization"] = "Bearer " + state.token;
+  if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(opts.json);
+  }
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  if (resp.status === 401) {
+    logout(true);
+    throw new Error("登录状态已失效");
+  }
+  if (!resp.ok) {
+    let msg = `HTTP ${resp.status}`;
+    try { const j = await resp.json(); msg = j.detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  return resp;
+}
+
+async function pullSync(full = false) {
+  if (!state.token) return;
+  const since = full ? 0 : state.seq;
+  const resp = await api(`/api/sync/pull?since=${since}`);
+  const data = await resp.json();
+  if (full) {
+    state.projects.clear(); state.sections.clear(); state.records.clear(); state.photos.clear();
+  }
+  for (const p of data.projects) state.projects.set(p.id, p);
+  for (const s of data.sections) state.sections.set(s.id, s);
+  for (const r of data.records) state.records.set(r.id, r);
+  for (const ph of data.photos) state.photos.set(ph.id, ph);
+  for (const cfg of data.configs) {
+    if (cfg.key === "dicts" && cfg.value) state.dicts = cfg.value;
+  }
+  state.seq = data.latestSeq || state.seq;
+  renderAll();
+}
+
+async function pushPayload(payload) {
+  const resp = await api("/api/sync/push", { method: "POST", json: payload });
+  const res = await resp.json();
+  if (res.rejected?.length) {
+    alert("部分操作被拒绝：\n" + res.rejected.map(x => x.reason).join("\n"));
+  }
+  await pullSync(false);
+}
+
+function connectWs() {
+  if (!state.token) return;
+  if (state.ws) { try { state.ws.close(); } catch {} }
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/api/ws?token=${encodeURIComponent(state.token)}`);
+  state.ws = ws;
+  ws.onopen = () => {
+    $("wsBadge").textContent = "实时已连接";
+    $("wsBadge").classList.add("live");
+  };
+  ws.onmessage = ev => {
+    try {
+      const m = JSON.parse(ev.data);
+      if (m.type === "sync" && m.seq > state.seq) pullSync(false);
+    } catch {}
+  };
+  ws.onclose = () => {
+    $("wsBadge").textContent = "连接断开，重连中…";
+    $("wsBadge").classList.remove("live");
+    clearTimeout(state.wsTimer);
+    if (state.token) state.wsTimer = setTimeout(connectWs, 4000);
+  };
+}
+
+function showApp() {
+  $("loginView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  $("userBadge").textContent = state.userName;
+  if (state.role === "admin") $("roleBadge").classList.remove("hidden");
+  else $("roleBadge").classList.add("hidden");
+  pullSync(true).then(connectWs).catch(err => alert("拉取数据失败：" + err.message));
+}
+
+function logout(silent = false) {
+  state.token = "";
+  localStorage.removeItem("sv_token");
+  if (state.ws) { try { state.ws.close(); } catch {} }
+  clearTimeout(state.wsTimer);
+  $("appView").classList.add("hidden");
+  $("loginView").classList.remove("hidden");
+  if (!silent) $("loginPass").value = "";
+}
+
+$("loginBtn").onclick = async () => {
+  const name = $("loginName").value.trim();
+  const passcode = $("loginPass").value.trim();
+  $("loginErr").classList.add("hidden");
+  try {
+    const resp = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, passcode }),
+    });
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.detail || "登录失败");
+    state.token = j.token;
+    state.userName = j.name;
+    state.role = j.role;
+    localStorage.setItem("sv_token", j.token);
+    localStorage.setItem("sv_name", j.name);
+    localStorage.setItem("sv_role", j.role);
+    showApp();
+  } catch (e) {
+    $("loginErr").textContent = e.message;
+    $("loginErr").classList.remove("hidden");
+  }
+};
+
+$("loginPass").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
+$("logoutBtn").onclick = () => logout();
+$("refreshBtn").onclick = () => pullSync(false).catch(e => alert(e.message));
+
+function renderAll() {
+  const projects = [...state.projects.values()].filter(p => !p.deletedAt).sort((a,b) => a.createdAt - b.createdAt);
+  if (!projects.some(p => p.id === state.selectedProjectId)) {
+    state.selectedProjectId = projects[0]?.id || "";
+  }
+  localStorage.setItem("sv_proj", state.selectedProjectId);
+  $("projSelect").innerHTML = projects.length
+    ? projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")
+    : `<option value="">（暂无项目，请点击上方新建）</option>`;
+  $("projSelect").value = state.selectedProjectId;
+  const curProj = state.projects.get(state.selectedProjectId);
+  $("editProjBtn").disabled = !curProj;
+  $("delProjBtn").disabled = !curProj || !canDelete(curProj.createdBy);
+
+  const visas = visaTypesList();
+  if (!visas.includes(state.selectedVisaType)) state.selectedVisaType = visas[0] || DEFAULT_VISA_TYPES[0];
+  localStorage.setItem("sv_visa", state.selectedVisaType);
+  $("visaSelect").innerHTML = visas.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+  $("visaSelect").value = state.selectedVisaType;
+
+  const sections = [...state.sections.values()]
+    .filter(s => !s.deletedAt && s.projectId === state.selectedProjectId &&
+      (s.visaType === state.selectedVisaType || (!s.visaType && state.selectedVisaType === DEFAULT_VISA_TYPES[0])))
+    .sort((a,b) => a.createdAt - b.createdAt);
+  if (!sections.some(s => s.id === state.selectedSectionId)) {
+    state.selectedSectionId = sections[0]?.id || "";
+  }
+  localStorage.setItem("sv_sec", state.selectedSectionId);
+
+  const recCountsBySec = new Map();
+  for (const r of state.records.values()) {
+    if (!r.deletedAt && r.visaType === state.selectedVisaType) {
+      recCountsBySec.set(r.sectionId, (recCountsBySec.get(r.sectionId) || 0) + 1);
+    }
+  }
+
+  $("secList").innerHTML = sections.length ? sections.map(s => {
+    const title = `${s.direction}K${s.startKm}~K${s.endKm}`;
+    const cnt = recCountsBySec.get(s.id) || 0;
+    const active = s.id === state.selectedSectionId ? "active" : "";
+    const delBtn = canDelete(s.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();deleteSection('${esc(s.id)}')">删</button>` : "";
+    return `<div class="sec-item ${active}" onclick="selectSection('${esc(s.id)}')">
+      <div>
+        <div class="title">${esc(title)}</div>
+        <div class="sub">${cnt} 条${s.remark ? " · " + esc(s.remark) : ""}</div>
+      </div>
+      <div style="display:flex;gap:4px">
+        <button class="btn btn-outline btn-sm" onclick="event.stopPropagation();openSectionModal('${esc(s.id)}')">改</button>
+        ${delBtn}
+      </div>
+    </div>`;
+  }).join("") : `<div style="color:var(--muted);font-size:13px;padding:12px 0">该签证类型下暂无段落</div>`;
+
+  const curSec = state.sections.get(state.selectedSectionId);
+  if (!curSec || !curProj) {
+    $("mainTitle").textContent = curProj ? "请先新建或选择施工段落" : "请先新建工程项目";
+    $("mainMeta").textContent = "支持与手机端实时同步";
+    $("newRecBtn").classList.add("hidden");
+    $("exportBtn").classList.add("hidden");
+    $("diseaseChips").classList.add("hidden");
+    $("recList").innerHTML = `<div class="empty">左侧选择项目与段落后即可查看、编辑现场签证记录并导出 Word。</div>`;
+    return;
+  }
+
+  const secTitle = `${curSec.direction}K${curSec.startKm}~K${curSec.endKm}`;
+  $("mainTitle").textContent = `${secTitle} · ${state.selectedVisaType}`;
+  const allSecRecs = [...state.records.values()].filter(r => !r.deletedAt && r.sectionId === curSec.id && r.visaType === state.selectedVisaType);
+  $("mainMeta").textContent = `${curProj.name} · 共 ${allSecRecs.length} 条记录`;
+  $("newRecBtn").classList.remove("hidden");
+  $("exportBtn").classList.toggle("hidden", allSecRecs.length === 0);
+
+  const dList = diseasesForVisa(state.selectedVisaType);
+  if (state.selectedDisease && !dList.includes(state.selectedDisease)) state.selectedDisease = "";
+  $("diseaseChips").classList.remove("hidden");
+  const countByDis = new Map();
+  for (const r of allSecRecs) countByDis.set(r.diseaseType, (countByDis.get(r.diseaseType) || 0) + 1);
+  $("diseaseChips").innerHTML =
+    `<button class="chip ${state.selectedDisease === "" ? "active" : ""}" onclick="selectDisease('')">全部 (${allSecRecs.length})</button>` +
+    dList.map(d => {
+      const c = countByDis.get(d) || 0;
+      const act = state.selectedDisease === d ? "active" : "";
+      return `<button class="chip ${act}" onclick="selectDisease('${esc(d)}')">${esc(d)} (${c})</button>`;
+    }).join("");
+
+  const filtered = allSecRecs
+    .filter(r => !state.selectedDisease || r.diseaseType === state.selectedDisease)
+    .sort((a, b) => {
+      const da = a.direction === "上行" ? 0 : 1, db = b.direction === "上行" ? 0 : 1;
+      if (da !== db) return da - db;
+      const ca = parseChainage(a.chainage), cb = parseChainage(b.chainage);
+      const ka = ca === null ? Infinity : ca, kb = cb === null ? Infinity : cb;
+      if (ka !== kb) return ka - kb;
+      return a.createdAt - b.createdAt;
+    });
+
+  const photosByRec = new Map();
+  for (const ph of state.photos.values()) {
+    if (!ph.deletedAt) {
+      if (!photosByRec.has(ph.recordId)) photosByRec.set(ph.recordId, []);
+      photosByRec.get(ph.recordId).push(ph);
+    }
+  }
+
+  $("recList").innerHTML = filtered.length ? filtered.map((r, idx) => {
+    const phs = (photosByRec.get(r.id) || []).sort((a,b) => a.takenAt - b.takenAt);
+    const qtyStr = r.quantity ? `${labelOf(r.diseaseType)} ${esc(r.quantity)}${esc(unitOf(r.diseaseType))}` : "";
+    const infoParts = [r.diseaseType, qtyStr, r.method].filter(Boolean).map(esc).join(" · ");
+    const attr = [
+      r.createdBy ? `${esc(r.createdBy)} 创建` : "",
+      r.updatedBy && r.updatedBy !== r.createdBy ? `${esc(r.updatedBy)} 修改` : "",
+      fmtTime(r.updatedAt || r.createdAt),
+    ].filter(Boolean).join(" · ");
+    const thumbs = phs.map(ph => {
+      const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
+      const imgTag = ph.hasFile ? `<img src="${url}" loading="lazy" alt="${esc(ph.type)}" />` : `<div style="height:78px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#999">上传中</div>`;
+      return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(ph.type)}</div></div>`;
+    }).join("");
+    const delBtn = canDelete(r.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="deleteRecord('${esc(r.id)}')">删除</button>` : "";
+    return `<div class="rec-card">
+      <div class="rec-top">
+        <div class="idx-badge">${idx + 1}</div>
+        <div class="rec-main">
+          <div class="rec-title">${esc(r.direction)} ${esc(fmtChainage(r.chainage))}</div>
+          <div class="rec-sub">${infoParts}${r.remark ? " · 备注：" + esc(r.remark) : ""}</div>
+          <div class="rec-attr">${attr}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-outline btn-sm" onclick="openRecordModal('${esc(r.id)}')">编辑 / 照片</button>
+          ${delBtn}
+        </div>
+      </div>
+      ${phs.length ? `<div class="photo-strip">${thumbs}</div>` : ""}
+    </div>`;
+  }).join("") : `<div class="empty">暂无记录，点击上方「+ 新建记录」即可录入。</div>`;
+}
+
+$("projSelect").onchange = e => { state.selectedProjectId = e.target.value; state.selectedSectionId = ""; renderAll(); };
+$("visaSelect").onchange = e => { state.selectedVisaType = e.target.value; state.selectedSectionId = ""; state.selectedDisease = ""; renderAll(); };
+window.selectSection = id => { state.selectedSectionId = id; state.selectedDisease = ""; renderAll(); };
+window.selectDisease = d => { state.selectedDisease = d; renderAll(); };
+
+function openModal(html) { $("modalBody").innerHTML = html; $("modalBg").classList.remove("hidden"); }
+function closeModal() { $("modalBg").classList.add("hidden"); $("modalBody").innerHTML = ""; }
+$("modalBg").onclick = e => { if (e.target === $("modalBg")) closeModal(); };
+
+// Project CRUD
+$("addProjBtn").onclick = () => {
+  openModal(`<h3>新建工程项目</h3>
+    <div class="field"><label>项目名称</label><input id="mProjName" placeholder="请输入项目名称" /></div>
+    <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button class="btn btn-primary" onclick="saveProj()">保存</button></div>`);
+};
+$("editProjBtn").onclick = () => {
+  const p = state.projects.get(state.selectedProjectId); if (!p) return;
+  openModal(`<h3>修改项目名称</h3>
+    <div class="field"><label>项目名称</label><input id="mProjName" value="${esc(p.name)}" /></div>
+    <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button class="btn btn-primary" onclick="saveProj('${esc(p.id)}')">保存</button></div>`);
+};
+window.saveProj = async id => {
+  const name = $("mProjName").value.trim(); if (!name) return alert("请输入项目名称");
+  const now = Date.now();
+  const ex = id ? state.projects.get(id) : null;
+  const newId = id || uuid();
+  await pushPayload({ projects: [{ id: newId, name, createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now }] });
+  state.selectedProjectId = newId;
+  closeModal();
+};
+$("delProjBtn").onclick = async () => {
+  const p = state.projects.get(state.selectedProjectId);
+  if (!p || !confirm(`确定删除项目「${p.name}」？`)) return;
+  await pushPayload({ projects: [{ id: p.id, name: p.name, createdAt: p.createdAt, updatedAt: Date.now(), deletedAt: Date.now() }] });
+};
+
+// Section CRUD
+$("addSecBtn").onclick = () => {
+  if (!state.selectedProjectId) return alert("请先选择或新建项目");
+  openSectionModal();
+};
+window.openSectionModal = id => {
+  const s = id ? state.sections.get(id) : null;
+  openModal(`<h3>${s ? "编辑段落" : "新建段落"}</h3>
+    <div class="field"><label>线路方向</label>
+      <select id="mSecDir"><option ${s?.direction==="上行"?"selected":""}>上行</option><option ${s?.direction==="下行"?"selected":""}>下行</option></select>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label>起点 K</label><input id="mSecStart" value="${esc(s?.startKm||"")}" placeholder="14" /></div>
+      <div class="field"><label>终点 K</label><input id="mSecEnd" value="${esc(s?.endKm||"")}" placeholder="16" /></div>
+    </div>
+    <div class="field"><label>备注（可选）</label><input id="mSecRem" value="${esc(s?.remark||"")}" placeholder="如：铣刨加铺" /></div>
+    <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button class="btn btn-primary" onclick="saveSection('${esc(id||"")}')">保存</button></div>`);
+};
+window.saveSection = async id => {
+  const direction = $("mSecDir").value;
+  const startKm = $("mSecStart").value.trim(), endKm = $("mSecEnd").value.trim();
+  if (!startKm || !endKm) return alert("请填写起点和终点 K");
+  const remark = $("mSecRem").value.trim();
+  const now = Date.now(), ex = id ? state.sections.get(id) : null;
+  const sid = id || uuid();
+  await pushPayload({ sections: [{
+    id: sid, projectId: state.selectedProjectId, visaType: ex?.visaType || state.selectedVisaType,
+    direction, startKm, endKm, remark,
+    createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now,
+  }] });
+  state.selectedSectionId = sid;
+  closeModal();
+};
+window.deleteSection = async id => {
+  const s = state.sections.get(id); if (!s || !confirm(`确定删除段落「${s.direction}K${s.startKm}~K${s.endKm}」？`)) return;
+  await pushPayload({ sections: [{ ...s, updatedAt: Date.now(), deletedAt: Date.now() }] });
+};
+
+// Record CRUD + Photo Upload
+$("newRecBtn").onclick = () => openRecordModal();
+window.openRecordModal = id => {
+  const r = id ? state.records.get(id) : null;
+  const sec = state.sections.get(state.selectedSectionId);
+  const dList = diseasesForVisa(state.selectedVisaType);
+  const curDis = r?.diseaseType || state.selectedDisease || dList[0] || "路面裂缝";
+  const curDir = r?.direction || sec?.direction || "上行";
+  const pTypes = photoTypes();
+  const recPhotos = id ? [...state.photos.values()].filter(p => !p.deletedAt && p.recordId === id) : [];
+
+  openModal(`<h3>${r ? "编辑记录" : "新建记录"}</h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label>病害/子类型</label>
+        <select id="mRecDis">${dList.map(d => `<option ${d===curDis?"selected":""}>${esc(d)}</option>`).join("")}</select>
+      </div>
+      <div class="field"><label>线路方向</label>
+        <select id="mRecDir"><option ${curDir==="上行"?"selected":""}>上行</option><option ${curDir==="下行"?"selected":""}>下行</option></select>
+      </div>
+    </div>
+    <div class="field">
+      <label>里程桩号（米，如 14052.089）</label>
+      <input id="mRecCh" value="${esc(r?.chainage||"")}" placeholder="14052.089" />
+      <div id="mRecChHint" class="hint">${r?.chainage ? "→ " + esc(fmtChainage(r.chainage)) : ""}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field"><label id="mQtyLbl">${esc(labelOf(curDis))}（${esc(unitOf(curDis))}，可选）</label><input id="mRecQty" value="${esc(r?.quantity||"")}" /></div>
+      <div class="field"><label>处置方式（可选）</label><input id="mRecMet" value="${esc(r?.method||"")}" /></div>
+    </div>
+    <div id="mMetChips" class="chips" style="margin-bottom:12px"></div>
+    <div class="field"><label>备注（可选）</label><textarea id="mRecRem" rows="2">${esc(r?.remark||"")}</textarea></div>
+    <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:8px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+        <strong style="font-size:13px">添加照片：</strong>
+        <select id="mPhotoType" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+        <input id="mPhotoFiles" type="file" accept="image/*" multiple style="font-size:12px" />
+      </div>
+      <div id="mRecPhotos" class="photo-strip">${recPhotos.map(ph => {
+        const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
+        return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${ph.hasFile?`<img src="${url}"/>`:""}<div class="tag">${esc(ph.type)}</div></div>`;
+      }).join("")}</div>
+    </div>
+    <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button id="mSaveRecBtn" class="btn btn-primary" onclick="saveRecord('${esc(id||"")}')">保存并上传</button></div>`);
+
+  const updateMethods = () => {
+    const d = $("mRecDis").value;
+    $("mQtyLbl").textContent = `${labelOf(d)}（${unitOf(d)}，可选）`;
+    $("mMetChips").innerHTML = methodsForDisease(d).map(m => `<button type="button" class="chip" onclick="$('mRecMet').value='${esc(m)}'">${esc(m)}</button>`).join("");
+  };
+  $("mRecDis").onchange = updateMethods;
+  updateMethods();
+  $("mRecCh").oninput = () => { $("mRecChHint").textContent = $("mRecCh").value.trim() ? "→ " + fmtChainage($("mRecCh").value) : ""; };
+};
+
+window.saveRecord = async id => {
+  const ch = $("mRecCh").value.trim();
+  if (parseChainage(ch) === null) return alert("请输入正确的里程桩号");
+  const btn = $("mSaveRecBtn"); btn.disabled = true; btn.textContent = "保存中…";
+  try {
+    const now = Date.now(), ex = id ? state.records.get(id) : null;
+    const rid = id || uuid();
+    const files = [...($("mPhotoFiles").files || [])];
+    const pType = $("mPhotoType").value;
+    const newPhotos = files.map((f, i) => ({
+      id: uuid(), recordId: rid, type: pType, fileName: f.name || `photo_${i}.jpg`,
+      takenAt: now + i, uploadedBy: state.userName, updatedAt: now + i,
+    }));
+    await pushPayload({
+      records: [{
+        id: rid, sectionId: state.selectedSectionId, visaType: state.selectedVisaType,
+        diseaseType: $("mRecDis").value, direction: $("mRecDir").value, chainage: ch,
+        quantity: $("mRecQty").value.trim(), method: $("mRecMet").value.trim(), remark: $("mRecRem").value.trim(),
+        createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now,
+      }],
+      photos: newPhotos,
+    });
+    for (let i = 0; i < files.length; i++) {
+      const fd = new FormData();
+      fd.append("file", files[i]);
+      await api(`/api/photos/${encodeURIComponent(newPhotos[i].id)}`, { method: "POST", body: fd });
+    }
+    if (files.length) await pullSync(false);
+    closeModal();
+  } catch (e) {
+    alert("保存失败：" + e.message);
+    btn.disabled = false; btn.textContent = "保存并上传";
+  }
+};
+
+window.deleteRecord = async id => {
+  const r = state.records.get(id);
+  if (!r || !confirm(`确定删除 ${r.direction} ${fmtChainage(r.chainage)} ？`)) return;
+  await pushPayload({ records: [{ ...r, updatedAt: Date.now(), deletedAt: Date.now() }] });
+};
+
+window.openPhotoViewer = phId => {
+  const ph = state.photos.get(phId); if (!ph) return;
+  const fullUrl = `/api/photos/${encodeURIComponent(ph.id)}?thumb=0&token=${encodeURIComponent(state.token)}`;
+  const pTypes = [...new Set([...photoTypes(), ph.type])];
+  const delBtn = canDelete(ph.uploadedBy) ? `<button class="btn btn-danger" onclick="deletePhoto('${esc(ph.id)}')">删除照片</button>` : "";
+  openModal(`<h3>${esc(ph.type)}照片 · ${esc(fmtTime(ph.takenAt))}</h3>
+    ${ph.hasFile ? `<img class="viewer-img" src="${fullUrl}" />` : `<div class="empty">手机端尚未完成照片上传</div>`}
+    <div style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap">
+      <span>修改类型：</span>
+      <select id="mEditPhType" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px">${pTypes.map(t => `<option ${t===ph.type?"selected":""}>${esc(t)}</option>`).join("")}</select>
+      <button class="btn btn-primary" onclick="changePhotoType('${esc(ph.id)}')">保存类型</button>
+      ${delBtn}
+      <span style="flex:1"></span>
+      <button class="btn btn-outline" onclick="closeModal()">关闭</button>
+    </div>`);
+};
+
+window.changePhotoType = async phId => {
+  const ph = state.photos.get(phId); if (!ph) return;
+  await pushPayload({ photos: [{ ...ph, type: $("mEditPhType").value, updatedAt: Date.now() }] });
+  closeModal();
+};
+
+window.deletePhoto = async phId => {
+  const ph = state.photos.get(phId); if (!ph || !confirm("确定删除这张照片？")) return;
+  await pushPayload({ photos: [{ ...ph, updatedAt: Date.now(), deletedAt: Date.now() }] });
+  closeModal();
+};
+
+// Export Word
+$("exportBtn").onclick = () => {
+  const allRecs = [...state.records.values()].filter(r => !r.deletedAt && r.sectionId === state.selectedSectionId && r.visaType === state.selectedVisaType);
+  const dList = diseasesForVisa(state.selectedVisaType).filter(d => allRecs.some(r => r.diseaseType === d));
+  if (!dList.length) return alert("当前段落没有记录");
+  openModal(`<h3>勾选要导出的类型</h3>
+    <div style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto">
+      ${dList.map(d => {
+        const cnt = allRecs.filter(r => r.diseaseType === d).length;
+        return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" class="expChk" value="${esc(d)}" checked /> <span style="flex:1">${esc(d)}</span> <span style="color:var(--muted);font-size:12px">${cnt} 条</span></label>`;
+      }).join("")}
+    </div>
+    <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button id="doExpBtn" class="btn btn-primary" onclick="doExportWord()">生成并下载 Word</button></div>`);
+};
+
+window.doExportWord = async () => {
+  const diseases = [...document.querySelectorAll(".expChk:checked")].map(el => el.value);
+  if (!diseases.length) return alert("请至少勾选一项");
+  const btn = $("doExpBtn"); btn.disabled = true; btn.textContent = "生成中…";
+  try {
+    const resp = await api("/api/export/docx", {
+      method: "POST",
+      json: { sectionId: state.selectedSectionId, visaType: state.selectedVisaType, diseases },
+    });
+    const blob = await resp.blob();
+    const cd = resp.headers.get("Content-Disposition") || "";
+    const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+    const fname = m ? decodeURIComponent(m[1]) : "现场签证汇总.docx";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    closeModal();
+  } catch (e) {
+    alert("导出失败：" + e.message);
+    btn.disabled = false; btn.textContent = "生成并下载 Word";
+  }
+};
+
+if (state.token) showApp();
+</script>
+</body>
+</html>

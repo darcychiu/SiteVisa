@@ -19,6 +19,7 @@ sealed class Screen {
     data class Records(val sectionId: String, val visaType: String, val disease: String) : Screen()
     data class EditRecord(val recordId: String) : Screen()
     data class GpsTools(val projectId: String) : Screen()
+    data object SyncSettings : Screen()
 
     fun encode(): String = when (this) {
         Projects -> "P"
@@ -28,6 +29,7 @@ sealed class Screen {
         is Records -> listOf("R", sectionId, visaType, disease).joinToString(SEP)
         is EditRecord -> listOf("E", recordId).joinToString(SEP)
         is GpsTools -> listOf("G", projectId).joinToString(SEP)
+        SyncSettings -> "Y"
     }
 
     companion object {
@@ -43,6 +45,7 @@ sealed class Screen {
                     "R" -> Records(p[1], p[2], p[3])
                     "E" -> EditRecord(p[1])
                     "G" -> GpsTools(p[1])
+                    "Y" -> SyncSettings
                     else -> Projects
                 }
             } catch (e: IndexOutOfBoundsException) {
@@ -97,5 +100,6 @@ fun App() {
         is Screen.Records -> RecordsScreen(nav, s.sectionId, s.visaType, s.disease)
         is Screen.EditRecord -> EditRecordScreen(nav, s.recordId)
         is Screen.GpsTools -> GpsToolsScreen(nav, s.projectId)
+        Screen.SyncSettings -> SyncSettingsScreen(nav)
     }
 }

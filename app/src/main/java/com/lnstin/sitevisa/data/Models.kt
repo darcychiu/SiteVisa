@@ -8,6 +8,11 @@ data class Project(
     val id: String = newId(),
     val name: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String = "",
+    val updatedAt: Long = createdAt,
+    val updatedBy: String = "",
+    val deletedAt: Long? = null,
+    val dirty: Boolean = false,
 )
 
 data class Section(
@@ -19,6 +24,11 @@ data class Section(
     val endKm: String = "",
     val remark: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String = "",
+    val updatedAt: Long = createdAt,
+    val updatedBy: String = "",
+    val deletedAt: Long? = null,
+    val dirty: Boolean = false,
 ) {
     val title: String get() = "${direction}K${startKm}~K${endKm}"
 }
@@ -28,6 +38,11 @@ data class Photo(
     val type: String = "",
     val fileName: String = "",
     val takenAt: Long = System.currentTimeMillis(),
+    val uploadedBy: String = "",
+    val uploaded: Boolean = false,
+    val updatedAt: Long = takenAt,
+    val deletedAt: Long? = null,
+    val dirty: Boolean = false,
 )
 
 data class Record(
@@ -42,11 +57,16 @@ data class Record(
     val method: String = "",
     val remark: String = "",
     val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String = "",
     val updatedAt: Long = System.currentTimeMillis(),
+    val updatedBy: String = "",
+    val deletedAt: Long? = null,
+    val dirty: Boolean = false,
     val photos: List<Photo> = emptyList(),
 ) {
     fun isBlank(): Boolean =
-        chainage.isBlank() && quantity.isBlank() && method.isBlank() && remark.isBlank() && photos.isEmpty()
+        chainage.isBlank() && quantity.isBlank() && method.isBlank() && remark.isBlank() &&
+            photos.none { it.deletedAt == null }
 }
 
 data class GpsCalibration(
@@ -62,6 +82,17 @@ data class DiseaseSpec(
     val unit: String = "㎡",
 )
 
+data class SyncAccount(
+    val serverUrl: String = "",
+    val userName: String = "",
+    val role: String = "member",
+    val token: String = "",
+    val lastSeq: Long = 0L,
+) {
+    val isLoggedIn: Boolean get() = serverUrl.isNotBlank() && token.isNotBlank()
+    val isAdmin: Boolean get() = role == "admin"
+}
+
 data class AppData(
     val presetVersion: Int = Dict.PRESET_VERSION,
     val projects: List<Project> = emptyList(),
@@ -73,6 +104,8 @@ data class AppData(
     val photoTypes: List<String> = Dict.defaultPhotoTypes,
     val methodsByDisease: Map<String, List<String>> = emptyMap(),
     val gpsCalibrations: Map<String, GpsCalibration> = emptyMap(),
+    val configUpdatedAt: Long = 0L,
+    val configDirty: Boolean = false,
 )
 
 /** 字典：默认签证类型 / 病害类型 / 照片类型 / 处置方案 */

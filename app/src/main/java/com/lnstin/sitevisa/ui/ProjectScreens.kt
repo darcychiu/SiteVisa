@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -66,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.lnstin.sitevisa.data.Dict
 import com.lnstin.sitevisa.data.Project
@@ -74,6 +76,7 @@ import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.data.Section
 import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
+import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.AppUpdater
 import com.lnstin.sitevisa.util.Chainage
 import com.lnstin.sitevisa.util.LocationHelper
@@ -103,7 +106,7 @@ fun ProjectsScreen(nav: Nav) {
     var deleting by remember { mutableStateOf<Project?>(null) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
-    val projects = Repo.data.projects
+    val projects = Repo.activeProjects()
 
     LaunchedEffect(Unit) {
         if (!AppUpdater.autoCheckedThisSession) {
@@ -138,13 +141,21 @@ fun ProjectsScreen(nav: Nav) {
                 "请选择项目 · v$currentVer",
                 actions = {
                     TextButton(
+                        onClick = { nav.go(Screen.SyncSettings) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Filled.Person, contentDescription = null)
+                        Spacer(Modifier.width(2.dp))
+                        Text(if (SyncManager.isLoggedIn) "云同步" else "登录")
+                    }
+                    TextButton(
                         onClick = { manualCheckUpdate() },
                         enabled = !checkingUpdate,
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
-                        Text("检查更新")
+                        Text("更新")
                     }
                 },
             )
@@ -157,22 +168,44 @@ fun ProjectsScreen(nav: Nav) {
             )
         },
     ) { pad ->
-        if (projects.isEmpty()) {
-            Column(Modifier.padding(pad)) { EmptyHint("暂无项目，点击右下角新建") }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(pad),
-                contentPadding = listPadding,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Surface(
+                onClick = { nav.go(Screen.SyncSettings) },
+                color = if (SyncManager.isLoggedIn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                items(projects, key = { it.id }) { p ->
-                    ItemCard(
-                        title = p.name,
-                        subtitle = "段落 ${Repo.sectionsOf(p.id).size} 个 · 记录 ${Repo.countRecordsInProject(p.id)} 条",
-                        onClick = { nav.go(Screen.VisaTypes(p.id)) },
-                        onEdit = { editing = p },
-                        onDelete = { deleting = p },
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(
+                        SyncManager.statusSummary(Repo.data),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
                     )
+                    SyncManager.lastError?.let { err ->
+                        Text(
+                            "同步提示：$err",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+            if (projects.isEmpty()) {
+                EmptyHint("暂无项目，点击右下角新建")
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = listPadding,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(projects, key = { it.id }) { p ->
+                        ItemCard(
+                            title = p.name,
+                            subtitle = "段落 ${Repo.sectionsOf(p.id).size} 个 · 记录 ${Repo.countRecordsInProject(p.id)} 条",
+                            onClick = { nav.go(Screen.VisaTypes(p.id)) },
+                            onEdit = { editing = p },
+                            onDelete = if (SyncManager.canDelete(p.createdBy)) { { deleting = p } } else null,
+                        )
+                    }
                 }
             }
         }
@@ -495,7 +528,7 @@ fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
                             .filter { it.isNotBlank() }.joinToString(" · "),
                         onClick = { nav.go(Screen.Diseases(s.id, visaType)) },
                         onEdit = { editing = s },
-                        onDelete = { deleting = s },
+                        onDelete = if (SyncManager.canDelete(s.createdBy)) { { deleting = s } } else null,
                     )
                 }
             }
@@ -1012,6 +1045,11 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
                     exporting = true
                     try {
                         exportResult = withContext(Dispatchers.IO) {
+                            groups.forEach { (_, recs) ->
+                                recs.forEach { r ->
+                                    Repo.activePhotos(r).forEach { SyncManager.ensurePhotoFile(it) }
+                                }
+                            }
                             DocxExporter.exportMulti(ctx, project, section, visaType, groups)
                         }
                     } catch (e: Exception) {
@@ -1024,7 +1062,7 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
             onDismiss = { showMultiExport = false },
         )
     }
-    if (exporting) BusyDialog("正在生成 Word 汇总文档…")
+    if (exporting) BusyDialog("正在同步照片并生成 Word…")
     exportResult?.let { ExportResultDialog(it) { exportResult = null } }
 }
 
@@ -1110,7 +1148,7 @@ private fun MultiDiseaseExportDialog(
     val ctx = LocalContext.current
     val groupsMap = remember(sectionId, visaType, diseases) {
         diseases.associateWith { d ->
-            Repo.recordsOf(sectionId, visaType, d).filter { Chainage.parse(it.chainage) != null || it.photos.isNotEmpty() }
+            Repo.recordsOf(sectionId, visaType, d).filter { Chainage.parse(it.chainage) != null || Repo.activePhotos(it).isNotEmpty() }
         }
     }
     val checked = remember(sectionId, visaType, diseases) {
@@ -1178,4 +1216,159 @@ private fun MultiDiseaseExportDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+// ======================= 团队云同步设置与登录 =======================
+@Composable
+fun SyncSettingsScreen(nav: Nav) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val acc = SyncManager.account
+
+    var serverUrl by remember(acc.serverUrl) { mutableStateOf(acc.serverUrl) }
+    var userName by remember(acc.userName) { mutableStateOf(acc.userName) }
+    var passcode by remember { mutableStateOf("") }
+    var busyMsg by remember { mutableStateOf<String?>(null) }
+    var confirmUploadAll by remember { mutableStateOf(false) }
+
+    Scaffold(
+        topBar = { AppBar("团队云同步", if (acc.isLoggedIn) acc.userName else "未登录", onBack = { nav.back() }) },
+    ) { pad ->
+        Column(
+            Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!acc.isLoggedIn) {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("登录团队服务器", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "登录后支持离线记录、联网自动实时上传，以及多人协作实时查看、电脑网页端汇总导出 Word。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            label = { Text("服务器地址") },
+                            placeholder = { Text("https://your-server:8443") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = userName,
+                            onValueChange = { userName = it },
+                            label = { Text("您的姓名") },
+                            placeholder = { Text("请输入姓名（记录将显示归属人）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = passcode,
+                            onValueChange = { passcode = it },
+                            label = { Text("口令") },
+                            placeholder = { Text("请输入团队口令或管理员口令") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = serverUrl.isNotBlank() && passcode.isNotBlank() && busyMsg == null,
+                            onClick = {
+                                scope.launch {
+                                    busyMsg = "正在登录并同步数据…"
+                                    val res = SyncManager.login(serverUrl, userName, passcode)
+                                    busyMsg = null
+                                    res.onSuccess {
+                                        passcode = ""
+                                        Toast.makeText(ctx, "登录成功：${it.userName}", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(ctx, err.message ?: "登录失败", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("登录并开启实时同步")
+                        }
+                    }
+                }
+            } else {
+                val pending = SyncManager.pendingCount(Repo.data)
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("当前同步状态", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("服务器：${acc.serverUrl}", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "当前成员：${acc.userName}（${if (acc.isAdmin) "管理员" else "普通成员"}）",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            "实时通道：${if (SyncManager.wsConnected) "已连接（有变更秒级自动同步）" else "等待重连"}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (SyncManager.wsConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            "待上传项：$pending 项",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (pending > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                        SyncManager.lastError?.let { err ->
+                            Text("最近提示：$err", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                Button(
+                    enabled = busyMsg == null && !SyncManager.syncing,
+                    onClick = {
+                        scope.launch {
+                            busyMsg = "正在同步…"
+                            SyncManager.syncNow()
+                            busyMsg = null
+                            if (SyncManager.lastError == null) {
+                                Toast.makeText(ctx, "同步完成", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(ctx, SyncManager.lastError, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("立即同步") }
+
+                OutlinedButton(
+                    enabled = busyMsg == null && !SyncManager.syncing,
+                    onClick = { confirmUploadAll = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("将本地已有数据全部上传到云端") }
+
+                TextButton(
+                    onClick = {
+                        SyncManager.logout()
+                        Toast.makeText(ctx, "已退出登录，切换为单机模式", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.align(Alignment.End),
+                ) { Text("退出登录（切换为单机模式）", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+
+    busyMsg?.let { BusyDialog(it) }
+
+    if (confirmUploadAll) {
+        ConfirmDialog(
+            title = "上传本地数据",
+            text = "将把当前手机上所有未同步的项目、段落、记录与照片上传到服务器，确认继续？",
+            confirmText = "立即上传",
+            onConfirm = {
+                scope.launch {
+                    busyMsg = "正在上传本地数据与照片…"
+                    SyncManager.uploadAllLocalData()
+                    busyMsg = null
+                    Toast.makeText(ctx, SyncManager.lastError ?: "本地数据已全部上传", Toast.LENGTH_LONG).show()
+                }
+            },
+            onDismiss = { confirmUploadAll = false },
+        )
+    }
 }

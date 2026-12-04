@@ -2,19 +2,29 @@ package com.lnstin.sitevisa.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import com.google.gson.Gson
+import com.lnstin.sitevisa.sync.RemotePhoto
+import com.lnstin.sitevisa.sync.RemoteRecord
+import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.Chainage
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
-/** 本地数据仓库：JSON 文件 + 照片目录，全部保存在 App 私有空间 */
+/** 本地数据仓库：JSON 文件 + 照片/缩略图目录，支持单机使用与联网多人增量合并 */
 object Repo {
     private val gson = Gson()
     private var initialized = false
@@ -23,6 +33,8 @@ object Repo {
     private lateinit var appCtx: Context
 
     lateinit var photoDir: File
+        private set
+    lateinit var thumbDir: File
         private set
 
     var data by mutableStateOf(AppData())
@@ -33,15 +45,19 @@ object Repo {
             appCtx = ctx.applicationContext
             dataFile = File(appCtx.filesDir, "data.json")
             photoDir = File(appCtx.filesDir, "photos").apply { mkdirs() }
+            thumbDir = File(appCtx.filesDir, "thumbs").apply { mkdirs() }
             prefs = appCtx.getSharedPreferences("repo", Context.MODE_PRIVATE)
+            SyncManager.init(appCtx)
             data = load()
             var needSave = false
             if (data.presetVersion < Dict.PRESET_VERSION) {
                 data = data.copy(presetVersion = Dict.PRESET_VERSION)
                 needSave = true
             }
-            if (data.projects.isEmpty()) {
-                data = data.copy(projects = listOf(Project(name = Dict.DEFAULT_PROJECT)))
+            if (data.projects.none { it.deletedAt == null }) {
+                data = data.copy(
+                    projects = data.projects + Project(name = Dict.DEFAULT_PROJECT, dirty = false)
+                )
                 needSave = true
             }
             if (needSave) save()
@@ -71,23 +87,50 @@ object Repo {
             } else {
                 rawDiseases
             }
-            val rawRecords = (d.records ?: emptyList()).map { r -> if (r.photos == null) r.copy(photos = emptyList()) else r }
+            val rawProjects = (d.projects ?: emptyList()).map { p ->
+                p.copy(
+                    createdBy = p.createdBy.orEmpty(),
+                    updatedAt = if (p.updatedAt > 0L) p.updatedAt else p.createdAt,
+                    updatedBy = p.updatedBy.orEmpty(),
+                )
+            }
+            val rawRecords = (d.records ?: emptyList()).map { r ->
+                val phs = (r.photos ?: emptyList()).map { ph ->
+                    ph.copy(
+                        uploadedBy = ph.uploadedBy.orEmpty(),
+                        updatedAt = if (ph.updatedAt > 0L) ph.updatedAt else ph.takenAt,
+                    )
+                }
+                r.copy(
+                    createdBy = r.createdBy.orEmpty(),
+                    updatedBy = r.updatedBy.orEmpty(),
+                    updatedAt = if (r.updatedAt > 0L) r.updatedAt else r.createdAt,
+                    photos = phs,
+                )
+            }
             val rawSections = (d.sections ?: emptyList()).map { s ->
                 val vt = s.visaType.orEmpty()
-                if (vt.isNotBlank()) {
-                    s
+                val fixedVt = if (vt.isNotBlank()) {
+                    vt
                 } else {
-                    val recVisas = rawRecords.filter { it.sectionId == s.id }.map { it.visaType }.filter { it.isNotBlank() }.distinct()
+                    val recVisas = rawRecords.filter { it.sectionId == s.id && it.deletedAt == null }
+                        .map { it.visaType }.filter { it.isNotBlank() }.distinct()
                     when (recVisas.size) {
-                        0 -> s.copy(visaType = Dict.DEFAULT_VISA_TYPE)
-                        1 -> s.copy(visaType = recVisas[0])
-                        else -> s.copy(visaType = "")
+                        0 -> Dict.DEFAULT_VISA_TYPE
+                        1 -> recVisas[0]
+                        else -> ""
                     }
                 }
+                s.copy(
+                    visaType = fixedVt,
+                    createdBy = s.createdBy.orEmpty(),
+                    updatedBy = s.updatedBy.orEmpty(),
+                    updatedAt = if (s.updatedAt > 0L) s.updatedAt else s.createdAt,
+                )
             }
             AppData(
                 presetVersion = d.presetVersion,
-                projects = d.projects ?: emptyList(),
+                projects = rawProjects,
                 sections = rawSections,
                 records = rawRecords,
                 visaTypes = mergedVisaTypes,
@@ -96,9 +139,10 @@ object Repo {
                 photoTypes = if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes,
                 methodsByDisease = d.methodsByDisease ?: emptyMap(),
                 gpsCalibrations = d.gpsCalibrations ?: emptyMap(),
+                configUpdatedAt = d.configUpdatedAt,
+                configDirty = d.configDirty,
             )
         } catch (e: Exception) {
-            // 数据损坏时先备份，避免被覆盖
             runCatching { dataFile.copyTo(File(dataFile.parentFile, "data.broken.${System.currentTimeMillis()}.json"), true) }
             AppData()
         }
@@ -113,27 +157,62 @@ object Repo {
         }
     }
 
-    private fun update(f: (AppData) -> AppData) {
+    private fun update(triggerSync: Boolean = true, f: (AppData) -> AppData) {
         data = f(data)
         save()
+        if (triggerSync) SyncManager.schedulePush()
+    }
+
+    private fun updateConfig(f: (AppData) -> AppData) = update { d ->
+        f(d).copy(configUpdatedAt = System.currentTimeMillis(), configDirty = true)
     }
 
     // ---------------- 项目 ----------------
-    fun project(id: String): Project? = data.projects.find { it.id == id }
+    fun activeProjects(): List<Project> =
+        data.projects.filter { it.deletedAt == null }.sortedBy { it.createdAt }
 
-    fun addProject(name: String) = update { it.copy(projects = it.projects + Project(name = name.trim())) }
+    fun project(id: String): Project? = data.projects.find { it.id == id && it.deletedAt == null }
 
-    fun renameProject(id: String, name: String) = update { d ->
-        d.copy(projects = d.projects.map { if (it.id == id) it.copy(name = name.trim()) else it })
+    fun addProject(name: String) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update {
+            it.copy(
+                projects = it.projects + Project(
+                    name = name.trim(),
+                    createdAt = now,
+                    createdBy = u,
+                    updatedAt = now,
+                    updatedBy = u,
+                    dirty = true,
+                )
+            )
+        }
+    }
+
+    fun renameProject(id: String, name: String) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            d.copy(projects = d.projects.map {
+                if (it.id == id) it.copy(name = name.trim(), updatedAt = now, updatedBy = u, dirty = true) else it
+            })
+        }
     }
 
     fun deleteProject(id: String) {
-        val secIds = data.sections.filter { it.projectId == id }.map { it.id }.toSet()
-        deleteRecordsWhere { it.sectionId in secIds }
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val secIds = data.sections.filter { it.projectId == id && it.deletedAt == null }.map { it.id }.toSet()
+        softDeleteRecordsWhere(now, u) { it.sectionId in secIds }
         update { d ->
             d.copy(
-                projects = d.projects.filter { it.id != id },
-                sections = d.sections.filter { it.projectId != id },
+                projects = d.projects.map {
+                    if (it.id == id) it.copy(deletedAt = now, updatedAt = now, updatedBy = u, dirty = true) else it
+                },
+                sections = d.sections.map {
+                    if (it.projectId == id && it.deletedAt == null) it.copy(deletedAt = now, updatedAt = now, updatedBy = u, dirty = true) else it
+                },
                 gpsCalibrations = d.gpsCalibrations - id,
             )
         }
@@ -143,20 +222,28 @@ object Repo {
     fun calibrationOf(projectId: String): GpsCalibration? = data.gpsCalibrations[projectId]
 
     fun saveCalibration(projectId: String, cal: GpsCalibration) = update { d ->
-        d.copy(gpsCalibrations = d.gpsCalibrations + (projectId to cal))
+        d.copy(
+            gpsCalibrations = d.gpsCalibrations + (projectId to cal),
+            configUpdatedAt = System.currentTimeMillis(),
+            configDirty = true,
+        )
     }
 
     fun clearCalibration(projectId: String) = update { d ->
-        d.copy(gpsCalibrations = d.gpsCalibrations - projectId)
+        d.copy(
+            gpsCalibrations = d.gpsCalibrations - projectId,
+            configUpdatedAt = System.currentTimeMillis(),
+            configDirty = true,
+        )
     }
 
     // ---------------- 段落 ----------------
-    fun section(id: String): Section? = data.sections.find { it.id == id }
+    fun section(id: String): Section? = data.sections.find { it.id == id && it.deletedAt == null }
 
     fun sectionsOf(projectId: String, visaType: String? = null): List<Section> =
         data.sections
             .filter { s ->
-                s.projectId == projectId && (
+                s.deletedAt == null && s.projectId == projectId && (
                     visaType == null ||
                         s.visaType == visaType ||
                         (s.visaType.isBlank() && (visaType == Dict.DEFAULT_VISA_TYPE || countRecords(s.id, visaType) > 0))
@@ -165,34 +252,66 @@ object Repo {
             .sortedBy { it.createdAt }
 
     fun countRecordsInProject(projectId: String, visaType: String? = null): Int {
-        val secIds = data.sections.filter { it.projectId == projectId }.map { it.id }.toSet()
-        return data.records.count { it.sectionId in secIds && (visaType == null || it.visaType == visaType) }
+        val secIds = data.sections.filter { it.projectId == projectId && it.deletedAt == null }.map { it.id }.toSet()
+        return data.records.count {
+            it.deletedAt == null && it.sectionId in secIds && (visaType == null || it.visaType == visaType)
+        }
     }
 
-    fun addSection(s: Section) = update { it.copy(sections = it.sections + s) }
+    fun addSection(s: Section) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update {
+            it.copy(
+                sections = it.sections + s.copy(
+                    createdAt = now,
+                    createdBy = u,
+                    updatedAt = now,
+                    updatedBy = u,
+                    dirty = true,
+                )
+            )
+        }
+    }
 
-    fun updateSection(s: Section) = update { d -> d.copy(sections = d.sections.map { if (it.id == s.id) s else it }) }
+    fun updateSection(s: Section) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            d.copy(sections = d.sections.map {
+                if (it.id == s.id) s.copy(updatedAt = now, updatedBy = u, dirty = true) else it
+            })
+        }
+    }
 
     fun deleteSection(id: String) {
-        deleteRecordsWhere { it.sectionId == id }
-        update { d -> d.copy(sections = d.sections.filter { it.id != id }) }
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        softDeleteRecordsWhere(now, u) { it.sectionId == id }
+        update { d ->
+            d.copy(sections = d.sections.map {
+                if (it.id == id) it.copy(deletedAt = now, updatedAt = now, updatedBy = u, dirty = true) else it
+            })
+        }
     }
 
     // ---------------- 签证类型字典 ----------------
     fun visaTypes(): List<String> = data.visaTypes.ifEmpty { Dict.defaultVisaTypes }
 
     fun visaTypesForProject(projectId: String): List<String> {
-        val secs = data.sections.filter { it.projectId == projectId }
+        val secs = data.sections.filter { it.projectId == projectId && it.deletedAt == null }
         val secIds = secs.map { it.id }.toSet()
         val fromSecs = secs.map { it.visaType }.filter { it.isNotBlank() }
-        val fromRecs = data.records.filter { it.sectionId in secIds }.map { it.visaType }.filter { it.isNotBlank() }
+        val fromRecs = data.records
+            .filter { it.deletedAt == null && it.sectionId in secIds }
+            .map { it.visaType }.filter { it.isNotBlank() }
         return (visaTypes() + fromSecs + fromRecs).distinct()
     }
 
     fun addVisaType(name: String) {
         val n = name.trim()
         if (n.isEmpty()) return
-        update { d ->
+        updateConfig { d ->
             val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
             if (n in cur) d else d.copy(visaTypes = cur + n)
         }
@@ -201,34 +320,26 @@ object Repo {
     fun renameVisaType(oldName: String, newName: String) {
         val n = newName.trim()
         if (n.isEmpty() || n == oldName) return
-        update { d ->
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        updateConfig { d ->
             val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
-            val next = if (oldName in cur) {
-                cur.map { if (it == oldName) n else it }.distinct()
-            } else {
-                (cur + n).distinct()
-            }
+            val next = if (oldName in cur) cur.map { if (it == oldName) n else it }.distinct() else (cur + n).distinct()
             val oldDiseases = d.diseasesByVisaType[oldName] ?: Dict.defaultDiseasesFor(oldName)
             val existingNew = d.diseasesByVisaType[n].orEmpty()
-            val mergedDiseases = (existingNew + oldDiseases).distinct()
-            val nextMap = (d.diseasesByVisaType - oldName) + (n to mergedDiseases)
+            val nextMap = (d.diseasesByVisaType - oldName) + (n to (existingNew + oldDiseases).distinct())
             val updatedSections = d.sections.map { s ->
-                if (s.visaType == oldName) s.copy(visaType = n) else s
+                if (s.visaType == oldName && s.deletedAt == null) s.copy(visaType = n, updatedAt = now, updatedBy = u, dirty = true) else s
             }
             val updatedRecords = d.records.map { r ->
-                if (r.visaType == oldName) r.copy(visaType = n) else r
+                if (r.visaType == oldName && r.deletedAt == null) r.copy(visaType = n, updatedAt = now, updatedBy = u, dirty = true) else r
             }
-            d.copy(
-                visaTypes = next,
-                diseasesByVisaType = nextMap,
-                sections = updatedSections,
-                records = updatedRecords,
-            )
+            d.copy(visaTypes = next, diseasesByVisaType = nextMap, sections = updatedSections, records = updatedRecords)
         }
     }
 
     fun deleteVisaType(name: String) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.visaTypes.ifEmpty { Dict.defaultVisaTypes }
             if (cur.size <= 1) d else d.copy(visaTypes = cur.filter { it != name })
         }
@@ -240,7 +351,7 @@ object Repo {
 
     fun diseasesForSection(sectionId: String, visaType: String): List<String> {
         val fromRecords = data.records
-            .filter { it.sectionId == sectionId && it.visaType == visaType }
+            .filter { it.deletedAt == null && it.sectionId == sectionId && it.visaType == visaType }
             .map { it.diseaseType }
             .filter { it.isNotBlank() }
         return (diseasesFor(visaType) + fromRecords).distinct()
@@ -255,11 +366,8 @@ object Repo {
     fun addDiseaseType(visaType: String, name: String, label: String, unit: String) {
         val n = name.trim()
         if (n.isEmpty()) return
-        val spec = DiseaseSpec(
-            label = label.trim().ifEmpty { "工程量" },
-            unit = unit.trim().ifEmpty { "㎡" },
-        )
-        update { d ->
+        val spec = DiseaseSpec(label = label.trim().ifEmpty { "工程量" }, unit = unit.trim().ifEmpty { "㎡" })
+        updateConfig { d ->
             val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
             val nextList = if (n in cur) cur else cur + n
             d.copy(
@@ -272,17 +380,12 @@ object Repo {
     fun updateDiseaseType(visaType: String, oldName: String, newName: String, label: String, unit: String) {
         val n = newName.trim()
         if (n.isEmpty()) return
-        val spec = DiseaseSpec(
-            label = label.trim().ifEmpty { "工程量" },
-            unit = unit.trim().ifEmpty { "㎡" },
-        )
-        update { d ->
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val spec = DiseaseSpec(label = label.trim().ifEmpty { "工程量" }, unit = unit.trim().ifEmpty { "㎡" })
+        updateConfig { d ->
             val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
-            val nextList = if (oldName in cur) {
-                cur.map { if (it == oldName) n else it }.distinct()
-            } else {
-                (cur + n).distinct()
-            }
+            val nextList = if (oldName in cur) cur.map { if (it == oldName) n else it }.distinct() else (cur + n).distinct()
             var nextSpecs = d.diseaseSpecs
             if (n != oldName) nextSpecs = nextSpecs - oldName
             nextSpecs = nextSpecs + (n to spec)
@@ -295,7 +398,11 @@ object Repo {
                     nextMethods = (nextMethods - oldName) + (n to ((nextMethods[n].orEmpty() + oldMethods).distinct()))
                 }
                 nextRecords = nextRecords.map { r ->
-                    if (r.visaType == visaType && r.diseaseType == oldName) r.copy(diseaseType = n) else r
+                    if (r.deletedAt == null && r.visaType == visaType && r.diseaseType == oldName) {
+                        r.copy(diseaseType = n, updatedAt = now, updatedBy = u, dirty = true)
+                    } else {
+                        r
+                    }
                 }
             }
             d.copy(
@@ -308,16 +415,16 @@ object Repo {
     }
 
     fun deleteDiseaseType(visaType: String, name: String) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
             d.copy(diseasesByVisaType = d.diseasesByVisaType + (visaType to cur.filter { it != name }))
         }
     }
 
     fun moveDiseaseType(visaType: String, fromIndex: Int, toIndex: Int) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
-            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@updateConfig d
             val next = cur.toMutableList()
             val item = next.removeAt(fromIndex)
             next.add(toIndex, item)
@@ -326,38 +433,88 @@ object Repo {
     }
 
     // ---------------- 记录 ----------------
-    fun record(id: String): Record? = data.records.find { it.id == id }
+    fun record(id: String): Record? = data.records.find { it.id == id && it.deletedAt == null }
+
+    fun activePhotos(r: Record): List<Photo> = r.photos.filter { it.deletedAt == null }
 
     fun recordsOf(sectionId: String, visaType: String, disease: String): List<Record> =
         data.records
-            .filter { it.sectionId == sectionId && it.visaType == visaType && it.diseaseType == disease }
+            .filter { it.deletedAt == null && it.sectionId == sectionId && it.visaType == visaType && it.diseaseType == disease }
             .sortedWith(
                 compareBy<Record>({ Dict.directions.indexOf(it.direction) }, { Chainage.sortKey(it.chainage) }, { it.createdAt })
             )
 
     fun countRecords(sectionId: String, visaType: String? = null, disease: String? = null): Int =
         data.records.count {
-            it.sectionId == sectionId && (visaType == null || it.visaType == visaType) &&
+            it.deletedAt == null && it.sectionId == sectionId &&
+                (visaType == null || it.visaType == visaType) &&
                 (disease == null || it.diseaseType == disease)
         }
 
     fun createRecord(sectionId: String, visaType: String, disease: String, direction: String): String {
-        val r = Record(sectionId = sectionId, visaType = visaType, diseaseType = disease, direction = direction)
-        update { it.copy(records = it.records + r) }
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val r = Record(
+            sectionId = sectionId,
+            visaType = visaType,
+            diseaseType = disease,
+            direction = direction,
+            createdAt = now,
+            createdBy = u,
+            updatedAt = now,
+            updatedBy = u,
+            dirty = false,
+        )
+        update(triggerSync = false) { it.copy(records = it.records + r) }
         return r.id
     }
 
-    fun updateRecord(id: String, f: (Record) -> Record) = update { d ->
-        d.copy(records = d.records.map { if (it.id == id) f(it).copy(updatedAt = System.currentTimeMillis()) else it })
+    fun updateRecord(id: String, f: (Record) -> Record) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            d.copy(records = d.records.map {
+                if (it.id == id) f(it).copy(updatedAt = now, updatedBy = u, dirty = true) else it
+            })
+        }
     }
 
-    fun deleteRecord(id: String) = deleteRecordsWhere { it.id == id }
+    fun discardBlankRecord(id: String) {
+        val r = record(id) ?: return
+        if (!r.isBlank()) return
+        update(triggerSync = false) { d -> d.copy(records = d.records.filter { it.id != id }) }
+    }
 
-    private fun deleteRecordsWhere(pred: (Record) -> Boolean) {
-        val (del, keep) = data.records.partition(pred)
-        if (del.isEmpty()) return
-        del.flatMap { it.photos }.forEach { File(photoDir, it.fileName).delete() }
-        update { it.copy(records = keep) }
+    fun deleteRecord(id: String) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        softDeleteRecordsWhere(now, u) { it.id == id }
+    }
+
+    private fun softDeleteRecordsWhere(now: Long, user: String, pred: (Record) -> Boolean) {
+        val matches = data.records.filter { it.deletedAt == null && pred(it) }
+        if (matches.isEmpty()) return
+        matches.flatMap { it.photos }.forEach {
+            photoFile(it).delete()
+            thumbFile(it).delete()
+        }
+        update { d ->
+            d.copy(records = d.records.map { r ->
+                if (r.deletedAt == null && pred(r)) {
+                    r.copy(
+                        deletedAt = now,
+                        updatedAt = now,
+                        updatedBy = user,
+                        dirty = true,
+                        photos = r.photos.map { ph ->
+                            if (ph.deletedAt == null) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+                        },
+                    )
+                } else {
+                    r
+                }
+            })
+        }
     }
 
     // ---------------- 照片类型字典 ----------------
@@ -366,7 +523,7 @@ object Repo {
     fun addPhotoType(name: String) {
         val n = name.trim()
         if (n.isEmpty()) return
-        update { d ->
+        updateConfig { d ->
             val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
             if (n in cur) d else d.copy(photoTypes = cur + n)
         }
@@ -375,12 +532,21 @@ object Repo {
     fun renamePhotoType(oldName: String, newName: String) {
         val n = newName.trim()
         if (n.isEmpty() || n == oldName) return
-        update { d ->
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        updateConfig { d ->
             val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
             val next = cur.map { if (it == oldName) n else it }.distinct()
             val updatedRecords = d.records.map { r ->
-                if (r.photos.any { it.type == oldName }) {
-                    r.copy(photos = r.photos.map { p -> if (p.type == oldName) p.copy(type = n) else p })
+                if (r.deletedAt == null && r.photos.any { it.deletedAt == null && it.type == oldName }) {
+                    r.copy(
+                        updatedAt = now,
+                        updatedBy = u,
+                        dirty = true,
+                        photos = r.photos.map { p ->
+                            if (p.deletedAt == null && p.type == oldName) p.copy(type = n, updatedAt = now, dirty = true) else p
+                        },
+                    )
                 } else {
                     r
                 }
@@ -390,18 +556,18 @@ object Repo {
     }
 
     fun deletePhotoType(name: String) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
             if (cur.size <= 1) d else d.copy(photoTypes = cur.filter { it != name })
         }
     }
 
-    fun resetPhotoTypes() = update { it.copy(photoTypes = Dict.defaultPhotoTypes) }
+    fun resetPhotoTypes() = updateConfig { it.copy(photoTypes = Dict.defaultPhotoTypes) }
 
     fun movePhotoType(fromIndex: Int, toIndex: Int) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
-            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@updateConfig d
             val next = cur.toMutableList()
             val item = next.removeAt(fromIndex)
             next.add(toIndex, item)
@@ -416,7 +582,7 @@ object Repo {
     fun addMethod(disease: String, name: String) {
         val n = name.trim()
         if (n.isEmpty()) return
-        update { d ->
+        updateConfig { d ->
             val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
             if (n in cur) d else d.copy(methodsByDisease = d.methodsByDisease + (disease to (cur + n)))
         }
@@ -425,7 +591,7 @@ object Repo {
     fun renameMethod(disease: String, oldName: String, newName: String) {
         val n = newName.trim()
         if (n.isEmpty() || n == oldName) return
-        update { d ->
+        updateConfig { d ->
             val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
             val next = cur.map { if (it == oldName) n else it }.distinct()
             d.copy(methodsByDisease = d.methodsByDisease + (disease to next))
@@ -433,20 +599,20 @@ object Repo {
     }
 
     fun deleteMethod(disease: String, name: String) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
             d.copy(methodsByDisease = d.methodsByDisease + (disease to cur.filter { it != name }))
         }
     }
 
-    fun resetMethods(disease: String) = update { d ->
+    fun resetMethods(disease: String) = updateConfig { d ->
         d.copy(methodsByDisease = d.methodsByDisease - disease)
     }
 
     fun moveMethod(disease: String, fromIndex: Int, toIndex: Int) {
-        update { d ->
+        updateConfig { d ->
             val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
-            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@updateConfig d
             val next = cur.toMutableList()
             val item = next.removeAt(fromIndex)
             next.add(toIndex, item)
@@ -454,35 +620,65 @@ object Repo {
         }
     }
 
-    // ---------------- 照片 ----------------
+    // ---------------- 照片存储与 2048px 压缩 ----------------
     fun photoFile(p: Photo): File = File(photoDir, p.fileName)
+
+    fun thumbFile(p: Photo): File = File(thumbDir, "${p.id}.jpg")
+
+    fun displayPhotoFile(p: Photo): File {
+        val full = photoFile(p)
+        if (full.exists() && full.length() > 0) return full
+        val th = thumbFile(p)
+        if (th.exists() && th.length() > 0) return th
+        return full
+    }
 
     fun addPhoto(recordId: String, type: String, fileName: String) {
         if (record(recordId) == null) {
             File(photoDir, fileName).delete()
             return
         }
-        updateRecord(recordId) { it.copy(photos = it.photos + Photo(type = type, fileName = fileName)) }
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val ph = Photo(
+            type = type,
+            fileName = fileName,
+            takenAt = now,
+            uploadedBy = u,
+            uploaded = false,
+            updatedAt = now,
+            dirty = true,
+        )
+        compressPhotoTo2048(File(photoDir, fileName), thumbFile(ph))
+        updateRecord(recordId) { it.copy(photos = it.photos + ph) }
     }
 
     fun changePhotoType(recordId: String, photoId: String, newType: String) {
         val n = newType.trim()
         if (n.isEmpty()) return
+        val now = System.currentTimeMillis()
         updateRecord(recordId) { r ->
-            r.copy(photos = r.photos.map { p -> if (p.id == photoId) p.copy(type = n) else p })
+            r.copy(photos = r.photos.map { p ->
+                if (p.id == photoId) p.copy(type = n, updatedAt = now, dirty = true) else p
+            })
         }
     }
 
     fun deletePhoto(recordId: String, photoId: String) {
         val p = record(recordId)?.photos?.find { it.id == photoId } ?: return
-        File(photoDir, p.fileName).delete()
-        updateRecord(recordId) { r -> r.copy(photos = r.photos.filter { it.id != photoId }) }
+        photoFile(p).delete()
+        thumbFile(p).delete()
+        val now = System.currentTimeMillis()
+        updateRecord(recordId) { r ->
+            r.copy(photos = r.photos.map { ph ->
+                if (ph.id == photoId) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+            })
+        }
     }
 
     private fun newPhotoName(): String =
         "IMG_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.CHINA).format(Date()) + "_" + newId().take(6) + ".jpg"
 
-    /** 拍照前登记待写入的照片（防止相机期间 App 被系统回收导致照片丢失） */
     fun beginCapture(recordId: String, type: String): Uri {
         val name = newPhotoName()
         prefs.edit().putString("pending", "$recordId\u0001$type\u0001$name").commit()
@@ -503,11 +699,9 @@ object Repo {
         val raw = prefs.getString("pending", null) ?: return
         val parts = raw.split("\u0001")
         val f = if (parts.size == 3) File(photoDir, parts[2]) else null
-        // 只有照片已经写好时才恢复；否则保留登记，等待相机结果回调
         if (f != null && f.exists() && f.length() > 0) finishCapture(true)
     }
 
-    /** 从相册复制照片到私有目录，返回文件名（需在 IO 线程调用） */
     fun importPhoto(ctx: Context, uri: Uri): String? {
         val name = newPhotoName()
         val f = File(photoDir, name)
@@ -520,6 +714,280 @@ object Repo {
         } catch (e: Exception) {
             f.delete()
             null
+        }
+    }
+
+    private fun compressPhotoTo2048(file: File, thumbOut: File) {
+        if (!file.exists()) return
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
+
+            val deg = try {
+                when (ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } catch (_: Exception) {
+                0f
+            }
+
+            val maxSide = 2048
+            val origMax = max(bounds.outWidth, bounds.outHeight)
+            var sample = 1
+            while (origMax / (sample * 2) >= maxSide) sample *= 2
+
+            var bmp = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+            val curMax = max(bmp.width, bmp.height)
+            if (curMax > maxSide || deg != 0f) {
+                val m = Matrix()
+                if (curMax > maxSide) {
+                    val s = maxSide.toFloat() / curMax.toFloat()
+                    m.postScale(s, s)
+                }
+                if (deg != 0f) m.postRotate(deg)
+                val nb = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                if (nb !== bmp) bmp.recycle()
+                bmp = nb
+            }
+
+            if (origMax > maxSide || deg != 0f || file.length() > 900_000L) {
+                val tmp = File(file.parentFile, file.name + ".tmp")
+                FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                }
+            }
+
+            // 同步生成本地 360px 缩略图
+            val twMax = max(bmp.width, bmp.height)
+            val thumbBmp = if (twMax > 360) {
+                val ts = 360f / twMax.toFloat()
+                Bitmap.createScaledBitmap(bmp, (bmp.width * ts).roundToInt().coerceAtLeast(1), (bmp.height * ts).roundToInt().coerceAtLeast(1), true)
+            } else {
+                bmp
+            }
+            thumbOut.parentFile?.mkdirs()
+            FileOutputStream(thumbOut).use { thumbBmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            if (thumbBmp !== bmp) thumbBmp.recycle()
+            bmp.recycle()
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---------------- 云同步辅助方法（需在主线程调用） ----------------
+    fun markAllLocalDirty() {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update(triggerSync = false) { d ->
+            d.copy(
+                projects = d.projects.map {
+                    if (it.deletedAt == null) it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u }) else it
+                },
+                sections = d.sections.map {
+                    if (it.deletedAt == null) it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u }) else it
+                },
+                records = d.records.map { r ->
+                    if (r.deletedAt == null) {
+                        r.copy(
+                            dirty = true,
+                            createdBy = r.createdBy.ifEmpty { u },
+                            updatedBy = r.updatedBy.ifEmpty { u },
+                            photos = r.photos.map { ph ->
+                                if (ph.deletedAt == null) ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u }) else ph
+                            },
+                        )
+                    } else {
+                        r
+                    }
+                },
+                configUpdatedAt = max(d.configUpdatedAt, now),
+                configDirty = true,
+            )
+        }
+    }
+
+    fun markPushed(
+        projectIds: Set<String>,
+        sectionIds: Set<String>,
+        recordIds: Set<String>,
+        photoIds: Set<String>,
+        pushedConfigAt: Long?,
+    ) {
+        update(triggerSync = false) { d ->
+            d.copy(
+                projects = d.projects.map { if (it.id in projectIds) it.copy(dirty = false) else it },
+                sections = d.sections.map { if (it.id in sectionIds) it.copy(dirty = false) else it },
+                records = d.records.map { r ->
+                    val rDirty = if (r.id in recordIds) false else r.dirty
+                    val phs = r.photos.map { ph -> if (ph.id in photoIds) ph.copy(dirty = false) else ph }
+                    r.copy(dirty = rDirty, photos = phs)
+                },
+                configDirty = if (pushedConfigAt != null && d.configUpdatedAt <= pushedConfigAt) false else d.configDirty,
+            )
+        }
+    }
+
+    fun markPhotoUploaded(photoId: String) {
+        update(triggerSync = false) { d ->
+            d.copy(records = d.records.map { r ->
+                if (r.photos.any { it.id == photoId }) {
+                    r.copy(photos = r.photos.map { p ->
+                        if (p.id == photoId) p.copy(uploaded = true, dirty = false) else p
+                    })
+                } else {
+                    r
+                }
+            })
+        }
+    }
+
+    fun mergeFromServer(
+        remoteProjects: List<Project>,
+        remoteSections: List<Section>,
+        remoteRecords: List<RemoteRecord>,
+        remotePhotos: List<RemotePhoto>,
+        remoteDicts: Map<String, Any?>?,
+        remoteDictsUpdatedAt: Long,
+        remoteCalibrations: Map<String, GpsCalibration>?,
+        remoteCalUpdatedAt: Long,
+    ) {
+        update(triggerSync = false) { d ->
+            val projMap = d.projects.associateBy { it.id }.toMutableMap()
+            for (rp in remoteProjects) {
+                val loc = projMap[rp.id]
+                // 若本地存在未修改过的空默认工程且服务端已有同名工程，自动去重
+                if (loc == null) {
+                    val dupStub = projMap.values.firstOrNull { lp ->
+                        lp.deletedAt == null && !lp.dirty && lp.createdBy.isEmpty() &&
+                            lp.name == rp.name && d.sections.none { it.projectId == lp.id && it.deletedAt == null } &&
+                            !d.gpsCalibrations.containsKey(lp.id)
+                    }
+                    if (dupStub != null) projMap.remove(dupStub.id)
+                }
+                if (loc == null || rp.updatedAt >= loc.updatedAt) {
+                    projMap[rp.id] = rp.copy(dirty = false)
+                }
+            }
+
+            val secMap = d.sections.associateBy { it.id }.toMutableMap()
+            for (rs in remoteSections) {
+                val loc = secMap[rs.id]
+                if (loc == null || rs.updatedAt >= loc.updatedAt) {
+                    secMap[rs.id] = rs.copy(dirty = false)
+                }
+            }
+
+            val recMap = d.records.associateBy { it.id }.toMutableMap()
+            for (rr in remoteRecords) {
+                val loc = recMap[rr.id]
+                if (loc == null || rr.updatedAt >= loc.updatedAt) {
+                    recMap[rr.id] = Record(
+                        id = rr.id,
+                        sectionId = rr.sectionId,
+                        visaType = rr.visaType,
+                        diseaseType = rr.diseaseType,
+                        direction = rr.direction,
+                        chainage = rr.chainage,
+                        quantity = rr.quantity,
+                        method = rr.method,
+                        remark = rr.remark,
+                        createdAt = rr.createdAt,
+                        createdBy = rr.createdBy,
+                        updatedAt = rr.updatedAt,
+                        updatedBy = rr.updatedBy,
+                        deletedAt = rr.deletedAt,
+                        dirty = false,
+                        photos = loc?.photos ?: emptyList(),
+                    )
+                }
+            }
+
+            // 按 recordId 合并照片
+            val phByRec = remotePhotos.groupBy { it.recordId }
+            for ((recId, rPhs) in phByRec) {
+                val rec = recMap[recId] ?: continue
+                val phMap = rec.photos.associateBy { it.id }.toMutableMap()
+                for (rph in rPhs) {
+                    val loc = phMap[rph.id]
+                    if (loc == null || rph.updatedAt >= loc.updatedAt) {
+                        val fileName = loc?.fileName?.ifBlank { null } ?: rph.fileName.ifBlank { "${rph.id}.jpg" }
+                        val newPh = Photo(
+                            id = rph.id,
+                            type = rph.type,
+                            fileName = fileName,
+                            takenAt = rph.takenAt,
+                            uploadedBy = rph.uploadedBy,
+                            uploaded = rph.hasFile || (loc?.uploaded == true),
+                            updatedAt = rph.updatedAt,
+                            deletedAt = rph.deletedAt,
+                            dirty = false,
+                        )
+                        phMap[rph.id] = newPh
+                        if (rph.deletedAt != null) {
+                            photoFile(newPh).delete()
+                            thumbFile(newPh).delete()
+                        }
+                    }
+                }
+                recMap[recId] = rec.copy(photos = phMap.values.sortedBy { it.takenAt })
+            }
+
+            var nextD = d.copy(
+                projects = projMap.values.toList(),
+                sections = secMap.values.toList(),
+                records = recMap.values.toList(),
+            )
+
+            if (remoteDicts != null && remoteDictsUpdatedAt >= d.configUpdatedAt) {
+                @Suppress("UNCHECKED_CAST")
+                val vt = (remoteDicts["visaTypes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }
+                @Suppress("UNCHECKED_CAST")
+                val dbv = (remoteDicts["diseasesByVisaType"] as? Map<*, *>)?.mapNotNull { (k, v) ->
+                    val ks = k?.toString() ?: return@mapNotNull null
+                    val vs = (v as? List<*>)?.mapNotNull { it?.toString() } ?: return@mapNotNull null
+                    ks to vs
+                }?.toMap()
+                @Suppress("UNCHECKED_CAST")
+                val specs = (remoteDicts["diseaseSpecs"] as? Map<*, *>)?.mapNotNull { (k, v) ->
+                    val ks = k?.toString() ?: return@mapNotNull null
+                    val vm = v as? Map<*, *> ?: return@mapNotNull null
+                    ks to DiseaseSpec(
+                        label = vm["label"]?.toString() ?: "工程量",
+                        unit = vm["unit"]?.toString() ?: "㎡",
+                    )
+                }?.toMap()
+                val pt = (remoteDicts["photoTypes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }
+                @Suppress("UNCHECKED_CAST")
+                val mbd = (remoteDicts["methodsByDisease"] as? Map<*, *>)?.mapNotNull { (k, v) ->
+                    val ks = k?.toString() ?: return@mapNotNull null
+                    val vs = (v as? List<*>)?.mapNotNull { it?.toString() } ?: return@mapNotNull null
+                    ks to vs
+                }?.toMap()
+
+                nextD = nextD.copy(
+                    visaTypes = vt?.ifEmpty { null } ?: nextD.visaTypes,
+                    diseasesByVisaType = dbv ?: nextD.diseasesByVisaType,
+                    diseaseSpecs = specs ?: nextD.diseaseSpecs,
+                    photoTypes = pt?.ifEmpty { null } ?: nextD.photoTypes,
+                    methodsByDisease = mbd ?: nextD.methodsByDisease,
+                    configUpdatedAt = max(nextD.configUpdatedAt, remoteDictsUpdatedAt),
+                    configDirty = false,
+                )
+            }
+
+            if (remoteCalibrations != null && remoteCalUpdatedAt >= d.configUpdatedAt) {
+                nextD = nextD.copy(
+                    gpsCalibrations = remoteCalibrations,
+                    configUpdatedAt = max(nextD.configUpdatedAt, remoteCalUpdatedAt),
+                    configDirty = false,
+                )
+            }
+            nextD
         }
     }
 }

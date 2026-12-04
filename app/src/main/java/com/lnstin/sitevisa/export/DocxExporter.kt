@@ -286,8 +286,9 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
             cell(para(run(h, bold = true, size = 18), align = "center"), sumW[i], shade = "D9E2F3")
         }.joinToString(""), isHeader = true))
         records.forEachIndexed { i, r ->
-            val coreCounts = Dict.corePhotoTypes.joinToString("/") { t -> r.photos.count { it.type == t }.toString() }
-            val extra = r.photos.count { it.type !in Dict.corePhotoTypes }
+            val photos = Repo.activePhotos(r)
+            val coreCounts = Dict.corePhotoTypes.joinToString("/") { t -> photos.count { it.type == t }.toString() }
+            val extra = photos.count { it.type !in Dict.corePhotoTypes }
             val photoStr = if (extra > 0) "$coreCounts (+$extra)" else coreCounts
             val vals = listOf("${i + 1}", r.direction, Chainage.display(r.chainage), r.quantity, r.method, photoStr, r.remark)
             sb.append(row(vals.mapIndexed { j, v ->
@@ -323,7 +324,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                     before = 200, after = 80, keepNext = true,
                 )
             )
-            val cols = buildPhotoColumns(r.photos)
+            val photos = Repo.activePhotos(r)
+            val cols = buildPhotoColumns(photos)
             val rowsXml = StringBuilder()
             cols.chunked(3).forEach { chunk ->
                 rowsXml.append(row((0 until 3).joinToString("") { j ->
@@ -332,7 +334,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 }, isHeader = false))
                 rowsXml.append(row((0 until 3).joinToString("") { j ->
                     if (j < chunk.size) {
-                        photoCell(r.photos.filter { it.type == chunk[j] }, colW[j])
+                        photoCell(photos.filter { it.type == chunk[j] }, colW[j])
                     } else {
                         cell(para(""), colW[j])
                     }

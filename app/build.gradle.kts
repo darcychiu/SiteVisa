@@ -4,7 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 9
+val patchNum = (runNum - 9).coerceAtLeast(0)
 
 android {
     namespace = "com.lnstin.sitevisa"
@@ -14,8 +15,8 @@ android {
         applicationId = "com.lnstin.sitevisa"
         minSdk = 26
         targetSdk = 35
-        versionCode = buildNumber
-        versionName = "1.0.$buildNumber"
+        versionCode = 200 + runNum
+        versionName = "2.0.$patchNum"
     }
 
     signingConfigs {
@@ -62,4 +63,5 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

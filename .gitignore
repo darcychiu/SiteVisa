@@ -6,3 +6,9 @@ local.properties
 *.iml
 .DS_Store
 dist/
+server/.env
+server/.venv/
+server/data/
+server/__pycache__/
+server/*.pyc
+

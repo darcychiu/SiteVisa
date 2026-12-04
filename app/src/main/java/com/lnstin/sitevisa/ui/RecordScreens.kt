@@ -46,6 +46,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,6 +88,7 @@ import com.lnstin.sitevisa.data.Record
 import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
+import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.Chainage
 import com.lnstin.sitevisa.util.LocationHelper
 import com.lnstin.sitevisa.util.S36Alignment
@@ -115,7 +118,7 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
     var deleting by remember { mutableStateOf<Record?>(null) }
 
     fun doExport() {
-        val valid = records.filter { Chainage.parse(it.chainage) != null || it.photos.isNotEmpty() }
+        val valid = records.filter { Chainage.parse(it.chainage) != null || Repo.activePhotos(it).isNotEmpty() }
         if (valid.isEmpty()) {
             Toast.makeText(ctx, "没有可导出的记录", Toast.LENGTH_SHORT).show()
             return
@@ -124,6 +127,9 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
             exporting = true
             try {
                 exportResult = withContext(Dispatchers.IO) {
+                    valid.forEach { r ->
+                        Repo.activePhotos(r).forEach { SyncManager.ensurePhotoFile(it) }
+                    }
                     DocxExporter.export(ctx, project, section, visaType, disease, valid)
                 }
             } catch (e: Exception) {
@@ -184,7 +190,7 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
         }
     }
 
-    if (exporting) BusyDialog("正在生成 Word 文档…")
+    if (exporting) BusyDialog("正在同步照片并生成 Word…")
     exportResult?.let { ExportResultDialog(it) { exportResult = null } }
     deleting?.let { r ->
         ConfirmDialog(
@@ -198,35 +204,49 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
 
 @Composable
 private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () -> Unit) {
+    val activePhotos = Repo.activePhotos(r)
     val allTypes = Repo.photoTypes()
-    val extraTypes = (allTypes + r.photos.map { it.type })
+    val extraTypes = (allTypes + activePhotos.map { it.type })
         .distinct()
-        .filter { it !in Dict.corePhotoTypes && r.photos.any { p -> p.type == it } }
+        .filter { it !in Dict.corePhotoTypes && activePhotos.any { p -> p.type == it } }
+    val pendingUpload = SyncManager.isLoggedIn && (r.dirty || activePhotos.any { !it.uploaded })
 
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(32.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center,
             ) { Text("$index", color = Color.White, style = MaterialTheme.typography.labelLarge) }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    "${r.direction} ${Chainage.display(r.chainage)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${r.direction} ${Chainage.display(r.chainage)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (pendingUpload) {
+                        Text("待上传", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 val detail = listOf(
                     if (r.quantity.isNotBlank()) "${Repo.quantityLabel(r.diseaseType)} ${r.quantity}${Repo.unitOf(r.diseaseType)}" else "",
                     r.method,
                 ).filter { it.isNotBlank() }.joinToString(" · ")
                 if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium)
+                val attr = buildList {
+                    if (r.createdBy.isNotBlank()) add("${r.createdBy} 创建")
+                    if (r.updatedBy.isNotBlank() && r.updatedBy != r.createdBy) add("${r.updatedBy} 修改")
+                }.joinToString(" · ")
+                if (attr.isNotEmpty()) {
+                    Text(attr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Dict.corePhotoTypes.forEach { t ->
-                        val n = r.photos.count { it.type == t }
+                        val n = activePhotos.count { it.type == t }
                         Text(
                             "$t $n",
                             style = MaterialTheme.typography.bodySmall,
@@ -234,12 +254,14 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
                         )
                     }
                     extraTypes.forEach { t ->
-                        val n = r.photos.count { it.type == t }
+                        val n = activePhotos.count { it.type == t }
                         Text("$t $n", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
-            IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除") }
+            if (SyncManager.canDelete(r.createdBy)) {
+                IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除") }
+            }
         }
     }
 }
@@ -285,7 +307,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     }
 
     val exit: () -> Unit = {
-        if (Repo.record(recordId)?.isBlank() == true) Repo.deleteRecord(recordId)
+        if (Repo.record(recordId)?.isBlank() == true) Repo.discardBlankRecord(recordId)
         nav.back()
     }
     BackHandler { exit() }
@@ -358,7 +380,8 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             return
         }
         val r = Repo.record(recordId) ?: return
-        val missing = Dict.corePhotoTypes.filter { t -> r.photos.none { it.type == t } }
+        val activePhotos = Repo.activePhotos(r)
+        val missing = Dict.corePhotoTypes.filter { t -> activePhotos.none { it.type == t } }
         if (missing.isNotEmpty()) {
             Toast.makeText(ctx, "已保存。提示：缺少「${missing.joinToString("、")}」照片", Toast.LENGTH_SHORT).show()
         }
@@ -372,8 +395,9 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
 
     val parsed = Chainage.parse(chainage)
     val outOfRange = parsed != null && section != null && !Chainage.inSection(parsed, section)
-    val displayPhotoTypes = remember(photoTypes, record.photos) {
-        (photoTypes + record.photos.map { it.type }).distinct()
+    val activePhotos = Repo.activePhotos(record)
+    val displayPhotoTypes = remember(photoTypes, activePhotos) {
+        (photoTypes + activePhotos.map { it.type }).distinct()
     }
 
     Scaffold(
@@ -526,7 +550,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "现场照片（${record.photos.size}）",
+                    "现场照片（${activePhotos.size}）",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -539,7 +563,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             }
 
             displayPhotoTypes.forEach { t ->
-                val list = record.photos.filter { it.type == t }
+                val list = activePhotos.filter { it.type == t }
                 val isCoreMissing = t in Dict.corePhotoTypes && list.isEmpty()
                 Text(
                     "${t}照片（${list.size}）",
@@ -566,7 +590,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     }
 
     if (showAdd) {
-        val default = photoTypes.firstOrNull { t -> record.photos.none { it.type == t } }
+        val default = photoTypes.firstOrNull { t -> activePhotos.none { it.type == t } }
             ?: photoTypes.first()
         AddPhotoDialog(
             photoTypes = photoTypes,
@@ -655,7 +679,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     }
     if (importing) BusyDialog("正在导入照片…")
 
-    val viewingPhoto = viewingPhotoId?.let { id -> record.photos.find { it.id == id } }
+    val viewingPhoto = viewingPhotoId?.let { id -> activePhotos.find { it.id == id } }
     viewingPhoto?.let { p ->
         PhotoViewer(
             photo = p,
@@ -722,17 +746,19 @@ private fun AddPhotoDialog(
 private fun PhotoThumb(p: Photo, onClick: () -> Unit, onDelete: () -> Unit) {
     Box(Modifier.size(104.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         AsyncImage(
-            model = Repo.photoFile(p),
+            model = Repo.displayPhotoFile(p),
             contentDescription = p.type,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize().background(Color(0xFFE0E0E0)),
         )
-        Box(
-            Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(CircleShape)
-                .background(Color(0x99000000)).clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Filled.Close, contentDescription = "删除", tint = Color.White, modifier = Modifier.size(18.dp))
+        if (SyncManager.canDelete(p.uploadedBy)) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).clip(CircleShape)
+                    .background(Color(0x99000000)).clickable(onClick = onDelete),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "删除", tint = Color.White, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -745,15 +771,33 @@ private fun PhotoViewer(
     onDismiss: () -> Unit,
 ) {
     var pickingType by remember { mutableStateOf(false) }
+    var loadingFull by remember { mutableStateOf(false) }
+    var reloadTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(photo.id) {
+        if (!Repo.photoFile(photo).exists() && SyncManager.isLoggedIn) {
+            loadingFull = true
+            SyncManager.ensurePhotoFile(photo)
+            loadingFull = false
+            reloadTick++
+        }
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
+            val imgFile = remember(photo.id, reloadTick) { Repo.displayPhotoFile(photo) }
             AsyncImage(
-                model = Repo.photoFile(photo),
+                model = imgFile,
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize().clickable(onClick = onDismiss),
             )
+            if (loadingFull) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
             Column(
                 Modifier.align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -763,7 +807,8 @@ private fun PhotoViewer(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("${photo.type}照片　${fmtTime(photo.takenAt)}", color = Color.White)
+                val upText = if (photo.uploadedBy.isNotBlank()) " · ${photo.uploadedBy}" else ""
+                Text("${photo.type}照片　${fmtTime(photo.takenAt)}$upText", color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(
                         onClick = { pickingType = true },
