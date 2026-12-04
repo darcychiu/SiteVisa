@@ -314,6 +314,17 @@ object Repo {
         }
     }
 
+    fun moveDiseaseType(visaType: String, fromIndex: Int, toIndex: Int) {
+        update { d ->
+            val cur = d.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            val next = cur.toMutableList()
+            val item = next.removeAt(fromIndex)
+            next.add(toIndex, item)
+            d.copy(diseasesByVisaType = d.diseasesByVisaType + (visaType to next))
+        }
+    }
+
     // ---------------- 记录 ----------------
     fun record(id: String): Record? = data.records.find { it.id == id }
 
@@ -387,6 +398,17 @@ object Repo {
 
     fun resetPhotoTypes() = update { it.copy(photoTypes = Dict.defaultPhotoTypes) }
 
+    fun movePhotoType(fromIndex: Int, toIndex: Int) {
+        update { d ->
+            val cur = d.photoTypes.ifEmpty { Dict.defaultPhotoTypes }
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            val next = cur.toMutableList()
+            val item = next.removeAt(fromIndex)
+            next.add(toIndex, item)
+            d.copy(photoTypes = next)
+        }
+    }
+
     // ---------------- 处置方式字典 ----------------
     fun methodsFor(disease: String): List<String> =
         data.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
@@ -419,6 +441,17 @@ object Repo {
 
     fun resetMethods(disease: String) = update { d ->
         d.copy(methodsByDisease = d.methodsByDisease - disease)
+    }
+
+    fun moveMethod(disease: String, fromIndex: Int, toIndex: Int) {
+        update { d ->
+            val cur = d.methodsByDisease[disease] ?: Dict.defaultMethods(disease)
+            if (fromIndex !in cur.indices || toIndex !in cur.indices || fromIndex == toIndex) return@update d
+            val next = cur.toMutableList()
+            val item = next.removeAt(fromIndex)
+            next.add(toIndex, item)
+            d.copy(methodsByDisease = d.methodsByDisease + (disease to next))
+        }
     }
 
     // ---------------- 照片 ----------------

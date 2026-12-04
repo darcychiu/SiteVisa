@@ -605,6 +605,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 if (galleryType == old) galleryType = newVal
             },
             onDelete = { Repo.deletePhotoType(it) },
+            onMove = { f, t -> Repo.movePhotoType(f, t) },
             onReset = { Repo.resetPhotoTypes() },
             onDismiss = { managingPhotoTypes = false },
         )
@@ -639,6 +640,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 }
             },
             onDelete = { Repo.deleteMethod(disease, it) },
+            onMove = { f, t -> Repo.moveMethod(disease, f, t) },
             onReset = { Repo.resetMethods(disease) },
             onDismiss = { managingMethods = false },
         )

@@ -5,6 +5,7 @@ package com.lnstin.sitevisa.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +23,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -272,6 +276,7 @@ fun ManageListDialog(
     onAdd: (String) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
+    onMove: ((from: Int, to: Int) -> Unit)? = null,
     onReset: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -286,20 +291,40 @@ fun ManageListDialog(
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
                 ) {
-                    items.forEach { item ->
+                    items.forEachIndexed { idx, item ->
                         Row(
-                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(item, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                            IconButton(onClick = { renaming = item }) {
-                                Icon(Icons.Filled.Edit, contentDescription = "修改")
+                            Text(item, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            if (onMove != null) {
+                                IconButton(
+                                    enabled = idx > 0,
+                                    onClick = { onMove(idx, idx - 1) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "上移", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    enabled = idx < items.lastIndex,
+                                    onClick = { onMove(idx, idx + 1) },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "下移", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            IconButton(
+                                onClick = { renaming = item },
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(Icons.Filled.Edit, contentDescription = "修改", modifier = Modifier.size(18.dp))
                             }
                             IconButton(
                                 enabled = items.size > minItems,
                                 onClick = { onDelete(item) },
+                                modifier = Modifier.size(32.dp),
                             ) {
-                                Icon(Icons.Filled.Delete, contentDescription = "删除")
+                                Icon(Icons.Filled.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
                             }
                         }
                         HorizontalDivider()
@@ -332,4 +357,56 @@ fun ManageListDialog(
             onDismiss = { renaming = null },
         )
     }
+}
+
+@Composable
+fun ReorderDialog(
+    title: String,
+    items: List<String>,
+    onMove: (from: Int, to: Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+            ) {
+                items.forEachIndexed { idx, item ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${idx + 1}. $item",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(
+                            enabled = idx > 0,
+                            onClick = { onMove(idx, 0) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        ) { Text("置顶", style = MaterialTheme.typography.labelMedium) }
+                        IconButton(
+                            enabled = idx > 0,
+                            onClick = { onMove(idx, idx - 1) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "上移", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = idx < items.lastIndex,
+                            onClick = { onMove(idx, idx + 1) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "下移", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+    )
 }

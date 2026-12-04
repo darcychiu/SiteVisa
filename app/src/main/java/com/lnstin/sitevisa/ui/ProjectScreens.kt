@@ -876,6 +876,7 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    var sorting by remember { mutableStateOf(false) }
     var showMultiExport by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var exportResult by remember { mutableStateOf<ExportResult?>(null) }
@@ -883,10 +884,18 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
     Scaffold(
         topBar = {
             AppBar(
-                "选择病害/子类型",
+                "病害/子类型",
                 "${section.title} · $visaType",
                 onBack = { nav.back() },
                 actions = {
+                    TextButton(
+                        onClick = { sorting = true },
+                        enabled = dictDiseases.size > 1,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = Color.White,
+                            disabledContentColor = Color.White.copy(alpha = 0.5f),
+                        ),
+                    ) { Text("排序") }
                     TextButton(
                         onClick = { showMultiExport = true },
                         enabled = totalInSection > 0 && !exporting,
@@ -955,6 +964,15 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
             confirmText = "移除",
             onConfirm = { Repo.deleteDiseaseType(visaType, d) },
             onDismiss = { deleting = null },
+        )
+    }
+
+    if (sorting) {
+        ReorderDialog(
+            title = "病害类型排序",
+            items = dictDiseases,
+            onMove = { f, t -> Repo.moveDiseaseType(visaType, f, t) },
+            onDismiss = { sorting = false },
         )
     }
 
