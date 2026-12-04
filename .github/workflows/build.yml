@@ -41,4 +41,5 @@ jobs:
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: 现场签证记录 v1.0.${{ github.run_number }}
+          generate_release_notes: true
           files: dist/*.apk

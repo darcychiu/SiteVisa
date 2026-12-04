@@ -2,4 +2,5 @@
 <paths>
     <files-path name="photos" path="photos/" />
     <cache-path name="export" path="export/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,7 +36,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -46,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,27 +69,80 @@ import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.data.Section
 import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
+import com.lnstin.sitevisa.util.AppUpdater
 import com.lnstin.sitevisa.util.Chainage
 import com.lnstin.sitevisa.util.LocationHelper
+import com.lnstin.sitevisa.util.ReleaseInfo
 import com.lnstin.sitevisa.util.S36Alignment
 import com.lnstin.sitevisa.util.fmtNum
 import com.lnstin.sitevisa.util.fmtTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val listPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp)
 
 // ======================= 项目列表 =======================
 @Composable
 fun ProjectsScreen(nav: Nav) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentVer = remember { AppUpdater.currentVersion(ctx) }
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Project?>(null) }
     var deleting by remember { mutableStateOf<Project?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
     val projects = Repo.data.projects
 
+    LaunchedEffect(Unit) {
+        if (!AppUpdater.autoCheckedThisSession) {
+            AppUpdater.autoCheckedThisSession = true
+            val found = runCatching { withContext(Dispatchers.IO) { AppUpdater.checkLatest(ctx) } }.getOrNull()
+            if (found != null) availableRelease = found
+        }
+    }
+
+    fun manualCheckUpdate() {
+        scope.launch {
+            checkingUpdate = true
+            try {
+                val found = withContext(Dispatchers.IO) { AppUpdater.checkLatest(ctx) }
+                if (found != null) {
+                    availableRelease = found
+                } else {
+                    Toast.makeText(ctx, "当前已是最新版本 (v$currentVer)", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "检查更新失败：${e.message ?: "请检查网络"}", Toast.LENGTH_LONG).show()
+            } finally {
+                checkingUpdate = false
+            }
+        }
+    }
+
     Scaffold(
-        topBar = { AppBar("现场签证记录", "请选择项目") },
+        topBar = {
+            AppBar(
+                "现场签证记录",
+                "请选择项目 · v$currentVer",
+                actions = {
+                    TextButton(
+                        onClick = { manualCheckUpdate() },
+                        enabled = !checkingUpdate,
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(2.dp))
+                        Text("检查更新")
+                    }
+                },
+            )
+        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { adding = true },
@@ -129,6 +186,157 @@ fun ProjectsScreen(nav: Nav) {
             onDismiss = { deleting = null },
         )
     }
+    if (checkingUpdate) BusyDialog("正在检查新版本…")
+    availableRelease?.let { rel ->
+        UpdateDialog(currentVer, rel) { availableRelease = null }
+    }
+}
+
+@Composable
+private fun UpdateDialog(currentVersion: String, info: ReleaseInfo, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    var downloading by remember(info.tagName) { mutableStateOf(false) }
+    var downloadedFile by remember(info.tagName) { mutableStateOf<File?>(null) }
+    var bytesDown by remember(info.tagName) { mutableLongStateOf(0L) }
+    var bytesTotal by remember(info.tagName) { mutableLongStateOf(info.apkSize) }
+    var errorMsg by remember(info.tagName) { mutableStateOf<String?>(null) }
+    var needInstallPerm by remember(info.tagName) { mutableStateOf(false) }
+    val cancelFlag = remember(info.tagName) { AtomicBoolean(false) }
+
+    DisposableEffect(info.tagName) {
+        onDispose { cancelFlag.set(true) }
+    }
+
+    fun tryInstall(file: File) {
+        if (AppUpdater.canInstallPackages(ctx)) {
+            needInstallPerm = false
+            runCatching { AppUpdater.installApk(ctx, file) }.onFailure {
+                errorMsg = "无法调起安装：${it.message}"
+            }
+        } else {
+            needInstallPerm = true
+        }
+    }
+
+    fun startDownload() {
+        cancelFlag.set(false)
+        downloading = true
+        errorMsg = null
+        bytesDown = 0L
+        bytesTotal = info.apkSize
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    AppUpdater.downloadApk(ctx, info, cancelFlag) { d, t ->
+                        mainHandler.post {
+                            bytesDown = d
+                            if (t > 0L) bytesTotal = t
+                        }
+                    }
+                }
+                downloadedFile = file
+                downloading = false
+                tryInstall(file)
+            } catch (_: CancellationException) {
+                downloading = false
+            } catch (e: Exception) {
+                downloading = false
+                errorMsg = e.message ?: "下载失败"
+            }
+        }
+    }
+
+    fun fmtMb(bytes: Long): String = String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+
+    AlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        title = { Text("发现新版本 v${info.version}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "当前版本：v$currentVersion → 最新版本：v${info.version}" +
+                        (if (info.apkSize > 0L) "（${fmtMb(info.apkSize)}）" else ""),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                if (info.notes.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+                    ) {
+                        Text(
+                            info.notes.trim(),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
+                        )
+                    }
+                }
+                if (downloading) {
+                    if (bytesTotal > 0L) {
+                        val frac = (bytesDown.toFloat() / bytesTotal.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "正在下载：${fmtMb(bytesDown)} / ${fmtMb(bytesTotal)} (${(frac * 100).toInt()}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text("正在下载：${fmtMb(bytesDown)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                downloadedFile?.let {
+                    Text(
+                        if (needInstallPerm) {
+                            "安装包已下载。请先允许本应用「安装未知应用」权限，授权返回后点「立即安装」。"
+                        } else {
+                            "安装包已下载完成，请在系统弹窗中确认覆盖安装（原有数据不会丢失）。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                errorMsg?.let { msg ->
+                    Text(
+                        "提示：$msg（若国内访问 GitHub 较慢，可尝试「浏览器打开」）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            when {
+                downloading -> TextButton(onClick = { cancelFlag.set(true) }) { Text("取消下载") }
+                downloadedFile != null -> {
+                    val file = downloadedFile!!
+                    if (needInstallPerm) {
+                        Button(onClick = {
+                            AppUpdater.openInstallPermissionSettings(ctx)
+                            needInstallPerm = false
+                        }) { Text("去开启安装权限") }
+                    } else {
+                        Button(onClick = { tryInstall(file) }) { Text("立即安装") }
+                    }
+                }
+                else -> Button(onClick = { startDownload() }) { Text("立即更新") }
+            }
+        },
+        dismissButton = {
+            if (!downloading) {
+                Row {
+                    if (downloadedFile != null && needInstallPerm) {
+                        TextButton(onClick = { tryInstall(downloadedFile!!) }) { Text("立即安装") }
+                    } else if (info.htmlUrl.isNotBlank() && downloadedFile == null) {
+                        OutlinedButton(onClick = { AppUpdater.openInBrowser(ctx, info.htmlUrl) }) { Text("浏览器打开") }
+                    }
+                    TextButton(onClick = onDismiss) { Text(if (downloadedFile != null) "关闭" else "暂不更新") }
+                }
+            }
+        },
+    )
 }
 
 // ======================= 段落列表 =======================
