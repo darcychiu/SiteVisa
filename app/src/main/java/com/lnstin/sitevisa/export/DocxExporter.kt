@@ -203,7 +203,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
         project: Project,
         groups: List<Pair<String, List<ProcessRecord>>>,
     ) {
-        ZipOutputStream(FileOutputStream(outFile)).use { z ->
+        ZipOutputStream(FileOutputStream(file)).use { z ->
             zip = z
             val body = StringBuilder()
 
@@ -283,7 +283,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 }.joinToString(""),
                 isHeader = true,
             ) + row(
-                signW.map { w ->
+                signW.joinToString("") { w ->
                     cell(
                         para(run("签字："), after = 600) + para(run("日期：　　年　　月　　日")),
                         w, vAlign = "top",

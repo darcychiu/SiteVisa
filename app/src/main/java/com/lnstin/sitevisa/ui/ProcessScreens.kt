@@ -94,11 +94,15 @@ import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
 import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.Chainage
-import com.lnstin.sitevisa.util.GpsHelper
+import com.lnstin.sitevisa.util.LocationHelper
+import com.lnstin.sitevisa.util.S36Alignment
 import com.lnstin.sitevisa.util.fmtTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
+
+private val procListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp)
 
 private fun fmtProcLocation(r: ProcessRecord): String {
     val s = r.startChainage.trim()
@@ -181,7 +185,7 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
     ) { pad ->
         LazyColumn(
             Modifier.fillMaxSize().padding(pad),
-            contentPadding = listPadding,
+            contentPadding = procListPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(itemsList, key = { _, p -> p }) { idx, p ->
@@ -251,7 +255,7 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
     deleting?.let { name ->
         ConfirmDialog(
             title = "删除工序",
-            message = "确定从工序列表中删除「$name」？已有照片记录不会丢失。",
+            text = "确定从工序列表中删除「$name」？已有照片记录不会丢失。",
             onConfirm = { Repo.deleteProcessType(name) },
             onDismiss = { deleting = null },
         )
@@ -315,7 +319,7 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
         AlertDialog(
             onDismissRequest = { exportResult = null },
             title = { Text("导出成功") },
-            text = { Text("已导出 ${res.recordCount} 条工序记录到：\n${res.savedLocation}") },
+            text = { Text("已导出 ${res.count} 条工序记录到：\n${res.savedLocation}") },
             confirmButton = {
                 Button(onClick = { DocxExporter.share(ctx, res.file) }) { Text("分享") }
             },
@@ -388,11 +392,13 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
         },
     ) { pad ->
         if (records.isEmpty()) {
-            EmptyHint("暂无「$processName」记录\n点击右下角「现场记录」录入桩号与工序照片", Modifier.fillMaxSize().padding(pad))
+            Box(Modifier.fillMaxSize().padding(pad)) {
+                EmptyHint("暂无「$processName」记录\n点击右下角「现场记录」录入桩号与工序照片")
+            }
         } else {
             LazyColumn(
                 Modifier.fillMaxSize().padding(pad),
-                contentPadding = listPadding,
+                contentPadding = procListPadding,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 itemsIndexed(records, key = { _, r -> r.id }) { idx, r ->
@@ -477,7 +483,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
     deleting?.let { r ->
         ConfirmDialog(
             title = "删除工序记录",
-            message = "确定删除 ${r.direction} ${fmtProcLocation(r)} ？",
+            text = "确定删除 ${r.direction} ${fmtProcLocation(r)} ？",
             onConfirm = { Repo.deleteProcessRecord(r.id) },
             onDismiss = { deleting = null },
         )
@@ -487,7 +493,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
         AlertDialog(
             onDismissRequest = { exportResult = null },
             title = { Text("导出成功") },
-            text = { Text("已导出 ${res.recordCount} 条工序记录到：\n${res.savedLocation}") },
+            text = { Text("已导出 ${res.count} 条工序记录到：\n${res.savedLocation}") },
             confirmButton = { Button(onClick = { DocxExporter.share(ctx, res.file) }) { Text("分享") } },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -543,7 +549,13 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
         Repo.finishCapture(ok)
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        uris.forEach { uri -> Repo.importUri(recordId, pendingPickType, uri) }
+        if (uris.isNotEmpty()) {
+            val pt = pendingPickType
+            scope.launch {
+                val names = withContext(Dispatchers.IO) { uris.mapNotNull { Repo.importPhoto(ctx, it) } }
+                names.forEach { Repo.addPhoto(recordId, pt, it) }
+            }
+        }
     }
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -556,24 +568,24 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
 
     fun triggerGps(target: String) {
         val cal = project?.let { Repo.calibrationOf(it.id) }
-        if (cal == null) {
-            Toast.makeText(ctx, "请先在项目页右上角「GPS测量」完成单点校准", Toast.LENGTH_LONG).show()
-            return
-        }
         locating = true
-        scope.launch {
-            runCatching {
-                val loc = GpsHelper.currentLocation(ctx)
-                val meters = GpsHelper.computeChainageMeters(loc.latitude, loc.longitude, cal)
-                Chainage.display(meters.toString())
-            }.onSuccess { ch ->
+        LocationHelper.requestOnce(
+            ctx,
+            onResult = { loc ->
                 locating = false
+                val res = S36Alignment.project(loc.latitude, loc.longitude, cal)
+                val metersStr = String.format(Locale.US, "%.1f", res.chainageMeters)
+                val ch = Chainage.parse(metersStr)?.let { Chainage.format(it) } ?: metersStr
                 if (target == "start") startChainage = ch else endChainage = ch
-            }.onFailure { e ->
+                if (cal == null) {
+                    Toast.makeText(ctx, "已填入未校准桩号（可在项目页「GPS测量」校准）", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onError = { msg ->
                 locating = false
-                Toast.makeText(ctx, "定位失败：${e.message}", Toast.LENGTH_SHORT).show()
-            }
-        }
+                Toast.makeText(ctx, "定位失败：$msg", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     val gpsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -631,7 +643,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                 OutlinedButton(
                     enabled = !locating,
                     onClick = {
-                        if (GpsHelper.hasPermission(ctx)) triggerGps("start")
+                        if (LocationHelper.hasPermission(ctx)) triggerGps("start")
                         else {
                             gpsTarget = "start"
                             gpsPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
@@ -657,7 +669,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                 OutlinedButton(
                     enabled = !locating,
                     onClick = {
-                        if (GpsHelper.hasPermission(ctx)) triggerGps("end")
+                        if (LocationHelper.hasPermission(ctx)) triggerGps("end")
                         else {
                             gpsTarget = "end"
                             gpsPermLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))

@@ -13,6 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.google.gson.Gson
 import com.lnstin.sitevisa.sync.RemotePhoto
+import com.lnstin.sitevisa.sync.RemoteProcessRecord
 import com.lnstin.sitevisa.sync.RemoteRecord
 import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.Chainage
@@ -739,7 +740,7 @@ object Repo {
             .sortedWith(
                 compareBy<ProcessRecord>(
                     { if (it.direction == "上行") 0 else 1 },
-                    { (parseChainageMeters(it.startChainage) ?: parseChainageMeters(it.endChainage))?.toDouble() ?: Double.MAX_VALUE },
+                    { (Chainage.parseMeters(it.startChainage) ?: Chainage.parseMeters(it.endChainage))?.toDouble() ?: Double.MAX_VALUE },
                     { it.createdAt },
                 ),
             )
