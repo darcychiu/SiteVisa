@@ -457,3 +457,189 @@ def build_docx(
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def _fmt_process_chainage(start_raw: str, end_raw: str) -> str:
+    s = str(start_raw or "").strip()
+    e = str(end_raw or "").strip()
+    fs = fmt_chainage(s) if s else ""
+    fe = fmt_chainage(e) if e else ""
+    if fs and fe and fs != fe:
+        return f"{fs} ~ {fe}"
+    return fs or fe or "—"
+
+
+def build_process_docx(
+    project: dict[str, Any],
+    groups: list[tuple[str, list[dict[str, Any]]]],
+    photo_dir: str,
+    known_photo_types: list[str],
+) -> bytes:
+    doc = Document()
+    sec = doc.sections[0]
+    sec.page_width = Cm(21.0)
+    sec.page_height = Cm(29.7)
+    sec.top_margin = Cm(2.0)
+    sec.bottom_margin = Cm(2.0)
+    sec.left_margin = Cm(2.0)
+    sec.right_margin = Cm(2.0)
+
+    def append_info_table(rows: list[tuple[str, str]]):
+        t = doc.add_table(rows=len(rows), cols=2)
+        _table_borders(t)
+        for idx, (k, v) in enumerate(rows):
+            _set_cell_text(t.rows[idx].cells[0], k, bold=True, align="center", shade="F2F2F2")
+            _set_cell_text(t.rows[idx].cells[1], v)
+        _set_widths(t, [4.2, 12.8])
+        _add_para(doc, "", after_pt=0)
+
+    def append_process_summary(proc_name: str, recs: list[dict[str, Any]]):
+        t = doc.add_table(rows=1 + len(recs), cols=6)
+        _table_borders(t)
+        headers = ["序号", "方向", "起止桩号", "施工日期", "照片数", "备注"]
+        for j, h in enumerate(headers):
+            _set_cell_text(t.rows[0].cells[j], h, size_pt=9, bold=True, align="center", shade="D9E2F3")
+        for idx, r in enumerate(recs):
+            ph_cnt = len(r.get("photos") or [])
+            vals = [
+                str(idx + 1),
+                str(r.get("direction", "")),
+                _fmt_process_chainage(r.get("startChainage", ""), r.get("endChainage", "")),
+                str(r.get("workDate", "") or fmt_time(r.get("createdAt"))[:10]),
+                f"{ph_cnt} 张",
+                str(r.get("remark", "") or ""),
+            ]
+            for j, v in enumerate(vals):
+                _set_cell_text(t.rows[idx + 1].cells[j], v, size_pt=9, align="left" if j == 5 else "center")
+        _set_widths(t, [1.3, 1.6, 4.6, 2.8, 1.8, 4.9])
+        _add_para(doc, "", after_pt=0)
+
+    def append_process_details(proc_name: str, recs: list[dict[str, Any]]):
+        core_types = ["施工前", "施工中", "施工后"]
+        for idx, r in enumerate(recs):
+            loc = _fmt_process_chainage(r.get("startChainage", ""), r.get("endChainage", ""))
+            wdate = str(r.get("workDate", "") or fmt_time(r.get("createdAt"))[:10])
+            title = f"{idx + 1}. {r.get('direction', '')} {loc}    {proc_name}    施工日期：{wdate}"
+            _add_para(doc, title, size_pt=10.5, bold=True, before_pt=10, after_pt=4, keep_next=True)
+            photos = r.get("photos") or []
+            present = list(dict.fromkeys(ph.get("type", "") for ph in photos if ph.get("type")))
+            cols_ordered = list(dict.fromkeys(
+                core_types + [t for t in known_photo_types if t in present] + present
+            ))
+            chunks = [cols_ordered[k:k + 3] for k in range(0, len(cols_ordered), 3)]
+            t = doc.add_table(rows=len(chunks) * 2, cols=3)
+            _table_borders(t)
+            for c_idx, chunk in enumerate(chunks):
+                hdr_row = t.rows[c_idx * 2]
+                img_row = t.rows[c_idx * 2 + 1]
+                for j in range(3):
+                    lbl = f"{chunk[j]}照片" if j < len(chunk) else ""
+                    _set_cell_text(hdr_row.cells[j], lbl, size_pt=9, bold=True, align="center", shade="D9E2F3")
+                    cell = img_row.cells[j]
+                    cell.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+                    if j >= len(chunk):
+                        _set_cell_text(cell, "")
+                        continue
+                    plist = [ph for ph in photos if ph.get("type") == chunk[j]]
+                    if not plist:
+                        _set_cell_text(cell, "（无）", size_pt=9, align="center", v_align="top", color="999999")
+                        continue
+                    first_para = True
+                    for ph in plist:
+                        fpath = os.path.join(photo_dir, f"{ph['id']}.jpg")
+                        para = cell.paragraphs[0] if first_para else cell.add_paragraph()
+                        first_para = False
+                        para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                        para.paragraph_format.space_before = Pt(0)
+                        para.paragraph_format.space_after = Pt(0)
+                        if os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+                            try:
+                                para.add_run().add_picture(fpath, width=Cm(5.2))
+                                tp = cell.add_paragraph()
+                                tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                                tp.paragraph_format.space_before = Pt(0)
+                                tp.paragraph_format.space_after = Pt(4)
+                                tr = tp.add_run(fmt_time(ph.get("takenAt")))
+                                _set_run_font(tr, 7.5, color="666666")
+                            except Exception:
+                                tr = para.add_run("（照片损坏）")
+                                _set_run_font(tr, 9, color="C00000")
+                        else:
+                            tr = para.add_run("（照片尚未上传）")
+                            _set_run_font(tr, 9, color="C00000")
+            _set_widths(t, [5.66, 5.67, 5.67])
+            _add_para(doc, "", after_pt=0)
+            rem = str(r.get("remark", "") or "").strip()
+            if rem:
+                _add_para(doc, f"备注：{rem}", size_pt=9, before_pt=2, after_pt=3)
+
+    if len(groups) == 1:
+        proc_name, recs = groups[0]
+        _add_para(doc, "现场工序照片记录", size_pt=18, bold=True, align="center", after_pt=6)
+        _add_para(doc, proc_name, size_pt=14, bold=True, align="center", after_pt=12)
+        append_info_table([
+            ("项目名称", str(project.get("name", ""))),
+            ("工序名称", proc_name),
+            ("记录条数", f"{len(recs)} 条"),
+            ("生成日期", fmt_date_cn()),
+        ])
+        _add_para(doc, "一、工序记录汇总表", size_pt=12, bold=True, before_pt=12, after_pt=6, keep_next=True)
+        append_process_summary(proc_name, recs)
+        _add_para(doc, "二、照片明细", size_pt=12, bold=True, before_pt=12, after_pt=6, keep_next=True)
+        append_process_details(proc_name, recs)
+    else:
+        total_cnt = sum(len(r) for _, r in groups)
+        _add_para(doc, "现场工序照片记录", size_pt=18, bold=True, align="center", after_pt=6)
+        _add_para(doc, "工序照片汇总", size_pt=14, bold=True, align="center", after_pt=12)
+        append_info_table([
+            ("项目名称", str(project.get("name", ""))),
+            ("汇总工序", "、".join(f"{p}({len(rs)}条)" for p, rs in groups)),
+            ("总记录数", f"{total_cnt} 条"),
+            ("生成日期", fmt_date_cn()),
+        ])
+        _add_para(doc, "一、工序数量汇总表", size_pt=12, bold=True, before_pt=12, after_pt=6, keep_next=True)
+        ov = doc.add_table(rows=2 + len(groups), cols=4)
+        _table_borders(ov)
+        for j, h in enumerate(["序号", "工序名称", "记录条数", "照片总数"]):
+            _set_cell_text(ov.rows[0].cells[j], h, size_pt=9, bold=True, align="center", shade="D9E2F3")
+        total_photos = 0
+        for idx, (proc_name, recs) in enumerate(groups):
+            p_cnt = sum(len(r.get("photos") or []) for r in recs)
+            total_photos += p_cnt
+            for j, v in enumerate([str(idx + 1), proc_name, str(len(recs)), f"{p_cnt} 张"]):
+                _set_cell_text(ov.rows[idx + 1].cells[j], v, size_pt=9, align="center")
+        last = ov.rows[-1]
+        c_sum = last.cells[0].merge(last.cells[1])
+        _set_cell_text(c_sum, "合　计", size_pt=9, bold=True, align="center", shade="F2F2F2")
+        _set_cell_text(last.cells[2], str(total_cnt), size_pt=9, bold=True, align="center", shade="F2F2F2")
+        _set_cell_text(last.cells[3], f"{total_photos} 张", size_pt=9, bold=True, align="center", shade="F2F2F2")
+        _set_widths(ov, [1.6, 7.6, 3.8, 4.0])
+        _add_para(doc, "", after_pt=0)
+
+        _add_para(doc, "二、分项明细", size_pt=12, bold=True, before_pt=12, after_pt=6, keep_next=True)
+        for idx, (proc_name, recs) in enumerate(groups):
+            _add_para(doc, f"（{_cn_num(idx + 1)}）{proc_name}（共 {len(recs)} 条）", size_pt=11, bold=True, before_pt=10, after_pt=5, keep_next=True)
+            append_process_summary(proc_name, recs)
+            append_process_details(proc_name, recs)
+
+    _add_para(doc, "三、签认", size_pt=12, bold=True, before_pt=16, after_pt=6, keep_next=True)
+    sign_t = doc.add_table(rows=2, cols=3)
+    _table_borders(sign_t)
+    for j, h in enumerate(["施工单位", "监理单位", "建设单位"]):
+        _set_cell_text(sign_t.rows[0].cells[j], h, bold=True, align="center", shade="F2F2F2")
+        c = sign_t.rows[1].cells[j]
+        c.vertical_alignment = WD_ALIGN_VERTICAL.TOP
+        p1 = c.paragraphs[0]
+        p1.paragraph_format.space_after = Pt(28)
+        r1 = p1.add_run("签字：")
+        _set_run_font(r1, 10.5)
+        p2 = c.add_paragraph()
+        r2 = p2.add_run("日期：　　年　　月　　日")
+        _set_run_font(r2, 10.5)
+    tr_pr = sign_t.rows[1]._tr.get_or_add_trPr()
+    tr_pr.append(parse_xml(f'<w:trHeight {nsdecls("w")} w:val="1600"/>'))
+    _set_widths(sign_t, [5.66, 5.67, 5.67])
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()

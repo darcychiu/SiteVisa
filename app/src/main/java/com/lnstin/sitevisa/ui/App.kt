@@ -18,6 +18,9 @@ sealed class Screen {
     data class Diseases(val sectionId: String, val visaType: String) : Screen()
     data class Records(val sectionId: String, val visaType: String, val disease: String) : Screen()
     data class EditRecord(val recordId: String) : Screen()
+    data class Processes(val projectId: String) : Screen()
+    data class ProcessRecords(val projectId: String, val processName: String) : Screen()
+    data class EditProcessRecord(val recordId: String) : Screen()
     data class GpsTools(val projectId: String) : Screen()
     data object SyncSettings : Screen()
 
@@ -28,6 +31,9 @@ sealed class Screen {
         is Diseases -> listOf("D", sectionId, visaType).joinToString(SEP)
         is Records -> listOf("R", sectionId, visaType, disease).joinToString(SEP)
         is EditRecord -> listOf("E", recordId).joinToString(SEP)
+        is Processes -> listOf("PR", projectId).joinToString(SEP)
+        is ProcessRecords -> listOf("PRR", projectId, processName).joinToString(SEP)
+        is EditProcessRecord -> listOf("PRE", recordId).joinToString(SEP)
         is GpsTools -> listOf("G", projectId).joinToString(SEP)
         SyncSettings -> "Y"
     }
@@ -44,6 +50,9 @@ sealed class Screen {
                     "D" -> Diseases(p[1], p[2])
                     "R" -> Records(p[1], p[2], p[3])
                     "E" -> EditRecord(p[1])
+                    "PR" -> Processes(p[1])
+                    "PRR" -> ProcessRecords(p[1], p[2])
+                    "PRE" -> EditProcessRecord(p[1])
                     "G" -> GpsTools(p[1])
                     "Y" -> SyncSettings
                     else -> Projects
@@ -99,6 +108,9 @@ fun App() {
         is Screen.Diseases -> DiseasesScreen(nav, s.sectionId, s.visaType)
         is Screen.Records -> RecordsScreen(nav, s.sectionId, s.visaType, s.disease)
         is Screen.EditRecord -> EditRecordScreen(nav, s.recordId)
+        is Screen.Processes -> ProcessesScreen(nav, s.projectId)
+        is Screen.ProcessRecords -> ProcessRecordsScreen(nav, s.projectId, s.processName)
+        is Screen.EditProcessRecord -> EditProcessRecordScreen(nav, s.recordId)
         is Screen.GpsTools -> GpsToolsScreen(nav, s.projectId)
         Screen.SyncSettings -> SyncSettingsScreen(nav)
     }

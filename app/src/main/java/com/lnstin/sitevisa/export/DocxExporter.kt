@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import com.lnstin.sitevisa.data.Dict
 import com.lnstin.sitevisa.data.Photo
+import com.lnstin.sitevisa.data.ProcessRecord
 import com.lnstin.sitevisa.data.Project
 import com.lnstin.sitevisa.data.Record
 import com.lnstin.sitevisa.data.Repo
@@ -72,6 +73,28 @@ object DocxExporter {
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, name)
         DocxBuilder(file, Repo.photoTypes()).build(project, section, visaType, nonEmpty)
+        val loc = saveToDownloads(ctx, file, name)
+        return ExportResult(file, loc, nonEmpty.sumOf { it.second.size })
+    }
+
+    fun exportProcessMulti(
+        ctx: Context,
+        project: Project,
+        groups: List<Pair<String, List<ProcessRecord>>>,
+    ): ExportResult {
+        val nonEmpty = groups.filter { it.second.isNotEmpty() }
+        require(nonEmpty.isNotEmpty()) { "没有可导出的工序记录" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.CHINA).format(Date())
+        val baseTitle = if (nonEmpty.size == 1) {
+            "${project.name}_${nonEmpty[0].first}_工序照片_$stamp"
+        } else {
+            "${project.name}_工序照片汇总_$stamp"
+        }
+        val name = sanitize(baseTitle) + ".docx"
+        val dir = File(ctx.cacheDir, "export").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val file = File(dir, name)
+        DocxBuilder(file, Repo.processPhotoTypes()).buildProcess(project, nonEmpty)
         val loc = saveToDownloads(ctx, file, name)
         return ExportResult(file, loc, nonEmpty.sumOf { it.second.size })
     }
@@ -173,6 +196,177 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$rels</Relationships>"""
             )
             put("word/document.xml", DOC_HEAD + body.toString() + SECT_PR + DOC_TAIL)
+        }
+    }
+
+    fun buildProcess(
+        project: Project,
+        groups: List<Pair<String, List<ProcessRecord>>>,
+    ) {
+        ZipOutputStream(FileOutputStream(outFile)).use { z ->
+            zip = z
+            val body = StringBuilder()
+
+            if (groups.size == 1) {
+                val (procName, recs) = groups[0]
+                body.append(para(run("现场工序照片记录", bold = true, size = 36), align = "center", after = 120))
+                body.append(para(run(procName, bold = true, size = 28), align = "center", after = 240))
+                appendInfoTable(
+                    body,
+                    listOf(
+                        "项目名称" to project.name,
+                        "工序名称" to procName,
+                        "记录条数" to "${recs.size} 条",
+                        "生成日期" to fmtDate(System.currentTimeMillis()),
+                    ),
+                )
+                body.append(para(run("一、工序记录汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+                appendProcessSummaryTable(body, recs)
+                body.append(para(run("二、照片明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+                appendProcessDetails(body, procName, recs)
+            } else {
+                val totalCount = groups.sumOf { it.second.size }
+                body.append(para(run("现场工序照片记录", bold = true, size = 36), align = "center", after = 120))
+                body.append(para(run("工序照片汇总", bold = true, size = 28), align = "center", after = 240))
+                appendInfoTable(
+                    body,
+                    listOf(
+                        "项目名称" to project.name,
+                        "汇总工序" to groups.joinToString("、") { "${it.first}(${it.second.size}条)" },
+                        "总记录数" to "$totalCount 条",
+                        "生成日期" to fmtDate(System.currentTimeMillis()),
+                    ),
+                )
+                body.append(para(run("一、工序数量汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+                val ovW = listOf(900, 4400, 2000, pageContentWidth - 7300)
+                val ovHead = listOf("序号", "工序名称", "记录条数", "照片总数")
+                val ovSb = StringBuilder()
+                ovSb.append(row(ovHead.mapIndexed { i, h ->
+                    cell(para(run(h, bold = true, size = 18), align = "center"), ovW[i], shade = "D9E2F3")
+                }.joinToString(""), isHeader = true))
+                var totalPhotos = 0
+                groups.forEachIndexed { idx, (procName, recs) ->
+                    val pCnt = recs.sumOf { it.photos.count { ph -> ph.deletedAt == null } }
+                    totalPhotos += pCnt
+                    val vals = listOf("${idx + 1}", procName, "${recs.size}", "$pCnt 张")
+                    ovSb.append(row(vals.mapIndexed { j, v ->
+                        cell(para(run(v, size = 18), align = "center"), ovW[j])
+                    }.joinToString("")))
+                }
+                ovSb.append(
+                    row(
+                        cell(para(run("合　计", bold = true, size = 18), align = "center"), ovW[0] + ovW[1], span = 2, shade = "F2F2F2") +
+                            cell(para(run("$totalCount", bold = true, size = 18), align = "center"), ovW[2], shade = "F2F2F2") +
+                            cell(para(run("$totalPhotos 张", bold = true, size = 18), align = "center"), ovW[3], shade = "F2F2F2")
+                    )
+                )
+                body.append(table(ovW, ovSb.toString()))
+
+                body.append(para(run("二、分项明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
+                groups.forEachIndexed { idx, (procName, recs) ->
+                    body.append(
+                        para(
+                            run("（${cnNum(idx + 1)}）$procName（共 ${recs.size} 条）", bold = true, size = 22),
+                            before = 220, after = 100, keepNext = true,
+                        )
+                    )
+                    appendProcessSummaryTable(body, recs)
+                    appendProcessDetails(body, procName, recs)
+                }
+            }
+
+            body.append(para(run("三、签认", bold = true, size = 24), before = 320, after = 120, keepNext = true))
+            val signW = listOf(3212, 3213, 3213)
+            val signXml = row(
+                listOf("施工单位", "监理单位", "建设单位").mapIndexed { i, t ->
+                    cell(para(run(t, bold = true), align = "center"), signW[i], shade = "F2F2F2")
+                }.joinToString(""),
+                isHeader = true,
+            ) + row(
+                signW.map { w ->
+                    cell(
+                        para(run("签字："), after = 600) + para(run("日期：　　年　　月　　日")),
+                        w, vAlign = "top",
+                    )
+                },
+                height = 1600,
+            )
+            body.append(table(signW, signXml))
+
+            put("[Content_Types].xml", CONTENT_TYPES)
+            put("_rels/.rels", ROOT_RELS)
+            put(
+                "word/_rels/document.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">$rels</Relationships>"""
+            )
+            put("word/document.xml", DOC_HEAD + body.toString() + SECT_PR + DOC_TAIL)
+        }
+    }
+
+    private fun fmtProcessChainage(r: ProcessRecord): String {
+        val s = r.startChainage.trim()
+        val e = r.endChainage.trim()
+        val fs = if (s.isNotEmpty()) Chainage.display(s) else ""
+        val fe = if (e.isNotEmpty()) Chainage.display(e) else ""
+        return when {
+            fs.isNotEmpty() && fe.isNotEmpty() && fs != fe -> "$fs ~ $fe"
+            fs.isNotEmpty() -> fs
+            fe.isNotEmpty() -> fe
+            else -> "—"
+        }
+    }
+
+    private fun appendProcessSummaryTable(body: StringBuilder, records: List<ProcessRecord>) {
+        val sumW = listOf(750, 900, 2600, 1600, 1000, pageContentWidth - 6850)
+        val headers = listOf("序号", "方向", "起止桩号", "施工日期", "照片数", "备注")
+        val sb = StringBuilder()
+        sb.append(row(headers.mapIndexed { i, h ->
+            cell(para(run(h, bold = true, size = 18), align = "center"), sumW[i], shade = "D9E2F3")
+        }.joinToString(""), isHeader = true))
+        records.forEachIndexed { i, r ->
+            val phCnt = r.photos.count { it.deletedAt == null }
+            val wdate = r.workDate.ifBlank { fmtDate(r.createdAt) }
+            val vals = listOf("${i + 1}", r.direction, fmtProcessChainage(r), wdate, "$phCnt 张", r.remark)
+            sb.append(row(vals.mapIndexed { j, v ->
+                cell(para(run(v, size = 18), align = if (j == 5) null else "center"), sumW[j])
+            }.joinToString("")))
+        }
+        body.append(table(sumW, sb.toString()))
+    }
+
+    private fun appendProcessDetails(body: StringBuilder, procName: String, records: List<ProcessRecord>) {
+        val colW = listOf(3212, 3213, 3213)
+        val coreTypes = listOf("施工前", "施工中", "施工后")
+        records.forEachIndexed { i, r ->
+            val wdate = r.workDate.ifBlank { fmtDate(r.createdAt) }
+            body.append(
+                para(
+                    run("${i + 1}. ${r.direction} ${fmtProcessChainage(r)}", bold = true, size = 22) +
+                        run("　（$procName · $wdate）", size = 20),
+                    before = 200, after = 80, keepNext = true,
+                )
+            )
+            val photos = r.photos.filter { it.deletedAt == null }.sortedBy { it.takenAt }
+            val present = photos.map { it.type }.distinct()
+            val cols = (coreTypes + knownPhotoTypes.filter { it in present } + present).distinct()
+            val rowsXml = StringBuilder()
+            cols.chunked(3).forEach { chunk ->
+                rowsXml.append(row((0 until 3).joinToString("") { j ->
+                    val label = if (j < chunk.size) "${chunk[j]}照片" else ""
+                    cell(para(run(label, bold = true, size = 18), align = "center", keepNext = true), colW[j], shade = "D9E2F3")
+                }, isHeader = false))
+                rowsXml.append(row((0 until 3).joinToString("") { j ->
+                    if (j < chunk.size) {
+                        photoCell(photos.filter { it.type == chunk[j] }, colW[j])
+                    } else {
+                        cell(para(""), colW[j])
+                    }
+                }))
+            }
+            body.append(table(colW, rowsXml.toString()))
+            if (r.remark.isNotBlank()) {
+                body.append(para(run("备注：${r.remark}", size = 18), before = 60, after = 60))
+            }
         }
     }
 

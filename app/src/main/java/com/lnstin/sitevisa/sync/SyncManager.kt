@@ -68,11 +68,28 @@ data class RemotePhoto(
     val deletedAt: Long? = null,
 )
 
+data class RemoteProcessRecord(
+    val id: String = "",
+    val projectId: String = "",
+    val processName: String = "",
+    val direction: String = "上行",
+    val startChainage: String = "",
+    val endChainage: String = "",
+    val workDate: String = "",
+    val remark: String = "",
+    val createdAt: Long = 0L,
+    val createdBy: String = "",
+    val updatedAt: Long = 0L,
+    val updatedBy: String = "",
+    val deletedAt: Long? = null,
+)
+
 private data class PullResponse(
     val latestSeq: Long = 0L,
     val projects: List<Project> = emptyList(),
     val sections: List<Section> = emptyList(),
     val records: List<RemoteRecord> = emptyList(),
+    val processRecords: List<RemoteProcessRecord> = emptyList(),
     val photos: List<RemotePhoto> = emptyList(),
     val configs: List<RemoteConfig> = emptyList(),
 )
@@ -156,9 +173,17 @@ object SyncManager {
         n += d.projects.count { it.dirty }
         n += d.sections.count { it.dirty }
         n += d.records.count { it.dirty }
+        n += d.processRecords.count { it.dirty }
         for (r in d.records) {
             if (r.deletedAt == null) {
                 n += r.photos.count { ph ->
+                    ph.deletedAt == null && !ph.uploaded && Repo.photoFile(ph).exists()
+                }
+            }
+        }
+        for (pr in d.processRecords) {
+            if (pr.deletedAt == null) {
+                n += pr.photos.count { ph ->
                     ph.deletedAt == null && !ph.uploaded && Repo.photoFile(ph).exists()
                 }
             }
@@ -285,12 +310,17 @@ object SyncManager {
         val dirtyProjects = snapshot.projects.filter { it.dirty }
         val dirtySections = snapshot.sections.filter { it.dirty }
         val dirtyRecords = snapshot.records.filter { it.dirty }
+        val dirtyProcessRecords = snapshot.processRecords.filter { it.dirty }
         val dirtyPhotos = snapshot.records.flatMap { r ->
             r.photos.filter { it.dirty }.map { ph -> r.id to ph }
+        } + snapshot.processRecords.flatMap { pr ->
+            pr.photos.filter { it.dirty }.map { ph -> pr.id to ph }
         }
         val configDirty = snapshot.configDirty
 
-        if (dirtyProjects.isEmpty() && dirtySections.isEmpty() && dirtyRecords.isEmpty() && dirtyPhotos.isEmpty() && !configDirty) {
+        if (dirtyProjects.isEmpty() && dirtySections.isEmpty() && dirtyRecords.isEmpty() &&
+            dirtyProcessRecords.isEmpty() && dirtyPhotos.isEmpty() && !configDirty
+        ) {
             return
         }
 
@@ -304,6 +334,8 @@ object SyncManager {
                         "diseaseSpecs" to snapshot.diseaseSpecs,
                         "photoTypes" to snapshot.photoTypes,
                         "methodsByDisease" to snapshot.methodsByDisease,
+                        "processes" to snapshot.processTypes,
+                        "processPhotoTypes" to snapshot.processPhotoTypes,
                     ),
                     "updatedAt" to snapshot.configUpdatedAt,
                 ),
@@ -342,6 +374,15 @@ object SyncManager {
                     "updatedAt" to r.updatedAt, "updatedBy" to r.updatedBy, "deletedAt" to r.deletedAt,
                 )
             },
+            "processRecords" to dirtyProcessRecords.map { pr ->
+                mapOf(
+                    "id" to pr.id, "projectId" to pr.projectId, "processName" to pr.processName,
+                    "direction" to pr.direction, "startChainage" to pr.startChainage,
+                    "endChainage" to pr.endChainage, "workDate" to pr.workDate,
+                    "remark" to pr.remark, "createdAt" to pr.createdAt, "createdBy" to pr.createdBy,
+                    "updatedAt" to pr.updatedAt, "updatedBy" to pr.updatedBy, "deletedAt" to pr.deletedAt,
+                )
+            },
             "photos" to dirtyPhotos.map { (recId, ph) ->
                 mapOf(
                     "id" to ph.id, "recordId" to recId, "type" to ph.type,
@@ -372,6 +413,7 @@ object SyncManager {
                     recordIds = dirtyRecords.map { it.id }.filter { it !in rejectedIds }.toSet(),
                     photoIds = dirtyPhotos.map { it.second.id }.filter { it !in rejectedIds }.toSet(),
                     pushedConfigAt = if (configDirty) snapshot.configUpdatedAt else null,
+                    processRecordIds = dirtyProcessRecords.map { it.id }.filter { it !in rejectedIds }.toSet(),
                 )
                 if (res.rejected.isNotEmpty()) {
                     lastError = res.rejected.joinToString("；") { it.reason }
@@ -383,9 +425,8 @@ object SyncManager {
     private suspend fun uploadPhotosStep() {
         val acc = account
         val toUpload = withContext(Dispatchers.Main) {
-            Repo.data.records
-                .filter { it.deletedAt == null }
-                .flatMap { it.photos }
+            (Repo.data.records.filter { it.deletedAt == null }.flatMap { it.photos } +
+                Repo.data.processRecords.filter { it.deletedAt == null }.flatMap { it.photos })
                 .filter { it.deletedAt == null && !it.uploaded && Repo.photoFile(it).exists() && Repo.photoFile(it).length() > 0 }
         }
         for (ph in toUpload) {
@@ -451,6 +492,7 @@ object SyncManager {
                 remoteDictsUpdatedAt = remoteDictsAt,
                 remoteCalibrations = remoteCal,
                 remoteCalUpdatedAt = remoteCalAt,
+                remoteProcessRecords = pull.processRecords,
             )
             if (pull.latestSeq > account.lastSeq) {
                 saveAccount(account.copy(lastSeq = pull.latestSeq))

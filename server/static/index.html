@@ -114,6 +114,10 @@
 <div id="appView" class="hidden">
   <div class="topbar">
     <div class="brand">现场签证记录 2.0</div>
+    <div style="display:flex;gap:6px;margin-left:10px">
+      <button id="modeVisaBtn" class="btn-top" style="background:rgba(255,255,255,.28)">现场签证</button>
+      <button id="modeProcBtn" class="btn-top">工序照片</button>
+    </div>
     <span id="wsBadge" class="pill">连接中…</span>
     <div class="spacer"></div>
     <span id="userBadge" class="pill"></span>
@@ -138,19 +142,29 @@
         </div>
       </div>
 
-      <div>
-        <div class="side-head"><span>签证类型</span></div>
-        <div class="field" style="margin:8px 0 0">
-          <select id="visaSelect"></select>
+      <div id="visaSidebarBlock" style="flex:1;display:flex;flex-direction:column;gap:14px;min-height:0">
+        <div>
+          <div class="side-head"><span>签证类型</span></div>
+          <div class="field" style="margin:8px 0 0">
+            <select id="visaSelect"></select>
+          </div>
+        </div>
+
+        <div style="flex:1;display:flex;flex-direction:column;min-height:0">
+          <div class="side-head" style="margin-bottom:8px">
+            <span>施工段落</span>
+            <button id="addSecBtn" class="btn btn-outline btn-sm">+ 新建段落</button>
+          </div>
+          <div id="secList" class="sec-list"></div>
         </div>
       </div>
 
-      <div style="flex:1;display:flex;flex-direction:column;min-height:0">
+      <div id="procSidebarBlock" class="hidden" style="flex:1;display:flex;flex-direction:column;min-height:0">
         <div class="side-head" style="margin-bottom:8px">
-          <span>施工段落</span>
-          <button id="addSecBtn" class="btn btn-outline btn-sm">+ 新建段落</button>
+          <span>施工工序</span>
+          <button id="addProcTypeBtn" class="btn btn-outline btn-sm">+ 自定义</button>
         </div>
-        <div id="secList" class="sec-list"></div>
+        <div id="procList" class="sec-list"></div>
       </div>
     </aside>
 
@@ -183,6 +197,14 @@ const DEFAULT_DISEASES = {
   "交安及附属设施处置": ["波形护栏损坏","标线磨损/缺失","交通标志/轮廓标损坏","防眩板/隔离栅损坏","声屏障损坏"],
 };
 const DEFAULT_PHOTO_TYPES = ["铣刨前", "铣刨后", "处置", "举牌确认", "其他"];
+const DEFAULT_PROCESSES = [
+  "沥青路面铣刨", "透层/粘层/封层洒布", "沥青下面层摊铺碾压", "沥青中面层摊铺碾压", "沥青上面层摊铺碾压",
+  "沥青冷再生/热再生", "微表处/超薄磨耗层", "路面灌缝/贴缝", "桥面防水粘结层施工",
+  "水稳基层摊铺碾压", "级配碎石底基层施工", "水泥混凝土路面浇筑/切缝", "桥梁伸缩缝安装",
+  "桥面铺装钢筋/混凝土", "支座更换/顶升", "路基边坡防护砌筑", "排水边沟/盲沟施工",
+  "交通标线施划", "波形护栏安装", "交通标志/隔音屏安装",
+];
+const DEFAULT_PROCESS_PHOTO_TYPES = ["施工前", "施工中", "施工后", "检测", "举牌"];
 const DEFAULT_UNITS = {"路面裂缝":"m","车辙":"m","伸缩缝损坏":"m","梁板/墩台裂缝":"m","桥面护栏损坏":"m","边沟/排水沟破损":"m","路肩/路缘石损坏":"m","波形护栏损坏":"m","支座病害":"个","泄水孔/排水管堵塞损坏":"处","交通标志/轮廓标损坏":"处","防眩板/隔离栅损坏":"处"};
 const DEFAULT_METHODS = {
   "路面裂缝":["开槽灌缝","贴缝","压力灌缝","防裂贴+铣刨加铺","局部铣刨加铺"],
@@ -196,16 +218,19 @@ const state = {
   token: localStorage.getItem("sv_token") || "",
   userName: localStorage.getItem("sv_name") || "",
   role: localStorage.getItem("sv_role") || "member",
+  mode: localStorage.getItem("sv_mode") || "visa",
   seq: 0,
   projects: new Map(),
   sections: new Map(),
   records: new Map(),
+  processRecords: new Map(),
   photos: new Map(),
   dicts: {},
   selectedProjectId: localStorage.getItem("sv_proj") || "",
   selectedVisaType: localStorage.getItem("sv_visa") || DEFAULT_VISA_TYPES[0],
   selectedSectionId: localStorage.getItem("sv_sec") || "",
   selectedDisease: "",
+  selectedProcess: localStorage.getItem("sv_proc") || "",
   ws: null,
   wsTimer: null,
 };
@@ -268,6 +293,20 @@ function labelOf(disease) {
 function photoTypes() {
   return state.dicts.photoTypes?.length ? state.dicts.photoTypes : DEFAULT_PHOTO_TYPES;
 }
+function processTypesList() {
+  return state.dicts.processes?.length ? state.dicts.processes : DEFAULT_PROCESSES;
+}
+function processPhotoTypes() {
+  return state.dicts.processPhotoTypes?.length ? state.dicts.processPhotoTypes : DEFAULT_PROCESS_PHOTO_TYPES;
+}
+function fmtProcessLoc(r) {
+  const s = (r.startChainage || "").trim();
+  const e = (r.endChainage || "").trim();
+  const fs = s ? fmtChainage(s) : "";
+  const fe = e ? fmtChainage(e) : "";
+  if (fs && fe && fs !== fe) return `${fs} ~ ${fe}`;
+  return fs || fe || "未填桩号";
+}
 
 function visaTypesList() {
   const base = state.dicts.visaTypes?.length ? state.dicts.visaTypes : DEFAULT_VISA_TYPES;
@@ -321,11 +360,12 @@ async function pullSync(full = false) {
   const resp = await api(`/api/sync/pull?since=${since}`);
   const data = await resp.json();
   if (full) {
-    state.projects.clear(); state.sections.clear(); state.records.clear(); state.photos.clear();
+    state.projects.clear(); state.sections.clear(); state.records.clear(); state.processRecords.clear(); state.photos.clear();
   }
   for (const p of data.projects) state.projects.set(p.id, p);
   for (const s of data.sections) state.sections.set(s.id, s);
   for (const r of data.records) state.records.set(r.id, r);
+  for (const pr of (data.processRecords || [])) state.processRecords.set(pr.id, pr);
   for (const ph of data.photos) state.photos.set(ph.id, ph);
   for (const cfg of data.configs) {
     if (cfg.key === "dicts" && cfg.value) state.dicts = cfg.value;
@@ -414,8 +454,14 @@ $("loginBtn").onclick = async () => {
 $("loginPass").addEventListener("keydown", e => { if (e.key === "Enter") $("loginBtn").click(); });
 $("logoutBtn").onclick = () => logout();
 $("refreshBtn").onclick = () => pullSync(false).catch(e => alert(e.message));
+$("modeVisaBtn").onclick = () => { state.mode = "visa"; localStorage.setItem("sv_mode", "visa"); renderAll(); };
+$("modeProcBtn").onclick = () => { state.mode = "process"; localStorage.setItem("sv_mode", "process"); renderAll(); };
 
 function renderAll() {
+  $("modeVisaBtn").style.background = state.mode === "visa" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
+  $("modeProcBtn").style.background = state.mode === "process" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
+  $("visaSidebarBlock").classList.toggle("hidden", state.mode !== "visa");
+  $("procSidebarBlock").classList.toggle("hidden", state.mode !== "process");
   const projects = [...state.projects.values()].filter(p => !p.deletedAt).sort((a,b) => a.createdAt - b.createdAt);
   if (!projects.some(p => p.id === state.selectedProjectId)) {
     state.selectedProjectId = projects[0]?.id || "";
@@ -428,6 +474,11 @@ function renderAll() {
   const curProj = state.projects.get(state.selectedProjectId);
   $("editProjBtn").disabled = !curProj;
   $("delProjBtn").disabled = !curProj || !canDelete(curProj.createdBy);
+
+  if (state.mode === "process") {
+    renderProcessView(curProj);
+    return;
+  }
 
   const visas = visaTypesList();
   if (!visas.includes(state.selectedVisaType)) state.selectedVisaType = visas[0] || DEFAULT_VISA_TYPES[0];
@@ -723,7 +774,9 @@ window.deleteRecord = async id => {
 window.openPhotoViewer = phId => {
   const ph = state.photos.get(phId); if (!ph) return;
   const fullUrl = `/api/photos/${encodeURIComponent(ph.id)}?thumb=0&token=${encodeURIComponent(state.token)}`;
-  const pTypes = [...new Set([...photoTypes(), ph.type])];
+  const isProc = state.processRecords.has(ph.recordId);
+  const baseTypes = isProc ? processPhotoTypes() : photoTypes();
+  const pTypes = [...new Set([...baseTypes, ph.type])];
   const delBtn = canDelete(ph.uploadedBy) ? `<button class="btn btn-danger" onclick="deletePhoto('${esc(ph.id)}')">删除照片</button>` : "";
   openModal(`<h3>${esc(ph.type)}照片 · ${esc(fmtTime(ph.takenAt))}</h3>
     ${ph.hasFile ? `<img class="viewer-img" src="${fullUrl}" />` : `<div class="empty">手机端尚未完成照片上传</div>`}
@@ -751,6 +804,20 @@ window.deletePhoto = async phId => {
 
 // Export Word
 $("exportBtn").onclick = () => {
+  if (state.mode === "process") {
+    const allRecs = [...state.processRecords.values()].filter(r => !r.deletedAt && r.projectId === state.selectedProjectId);
+    const pList = [...new Set([...processTypesList(), ...allRecs.map(r => r.processName)])].filter(p => allRecs.some(r => r.processName === p));
+    if (!pList.length) return alert("当前项目没有工序照片记录");
+    openModal(`<h3>勾选要导出的工序</h3>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto">
+        ${pList.map(p => {
+          const cnt = allRecs.filter(r => r.processName === p).length;
+          return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" class="expProcChk" value="${esc(p)}" ${!state.selectedProcess || state.selectedProcess===p ? "checked" : ""} /> <span style="flex:1">${esc(p)}</span> <span style="color:var(--muted);font-size:12px">${cnt} 条</span></label>`;
+        }).join("")}
+      </div>
+      <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button id="doExpBtn" class="btn btn-primary" onclick="doExportProcessWord()">生成并下载 Word</button></div>`);
+    return;
+  }
   const allRecs = [...state.records.values()].filter(r => !r.deletedAt && r.sectionId === state.selectedSectionId && r.visaType === state.selectedVisaType);
   const dList = diseasesForVisa(state.selectedVisaType).filter(d => allRecs.some(r => r.diseaseType === d));
   if (!dList.length) return alert("当前段落没有记录");
@@ -777,6 +844,215 @@ window.doExportWord = async () => {
     const cd = resp.headers.get("Content-Disposition") || "";
     const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
     const fname = m ? decodeURIComponent(m[1]) : "现场签证汇总.docx";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fname;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    closeModal();
+  } catch (e) {
+    alert("导出失败：" + e.message);
+    btn.disabled = false; btn.textContent = "生成并下载 Word";
+  }
+};
+
+function renderProcessView(curProj) {
+  const allRecs = curProj
+    ? [...state.processRecords.values()].filter(r => !r.deletedAt && r.projectId === curProj.id)
+    : [];
+  const countsByProc = new Map();
+  for (const r of allRecs) countsByProc.set(r.processName, (countsByProc.get(r.processName) || 0) + 1);
+  const procs = [...new Set([...processTypesList(), ...countsByProc.keys()])];
+  if (state.selectedProcess && !procs.includes(state.selectedProcess)) state.selectedProcess = "";
+  localStorage.setItem("sv_proc", state.selectedProcess);
+
+  $("procList").innerHTML =
+    `<div class="sec-item ${state.selectedProcess === "" ? "active" : ""}" onclick="selectProcess('')">
+      <div><div class="title">全部工序</div><div class="sub">${allRecs.length} 条记录</div></div>
+    </div>` +
+    procs.map(p => {
+      const cnt = countsByProc.get(p) || 0;
+      const act = state.selectedProcess === p ? "active" : "";
+      return `<div class="sec-item ${act}" onclick="selectProcess('${esc(p)}')">
+        <div><div class="title">${esc(p)}</div><div class="sub">${cnt} 条</div></div>
+      </div>`;
+    }).join("");
+
+  if (!curProj) {
+    $("mainTitle").textContent = "请先新建工程项目";
+    $("mainMeta").textContent = "支持与手机端实时同步";
+    $("newRecBtn").classList.add("hidden");
+    $("exportBtn").classList.add("hidden");
+    $("diseaseChips").classList.add("hidden");
+    $("recList").innerHTML = `<div class="empty">左侧选择或新建工程项目后即可录入工序照片并导出 Word。</div>`;
+    return;
+  }
+
+  $("mainTitle").textContent = state.selectedProcess ? `${state.selectedProcess} · 工序照片` : `${curProj.name} · 全部工序照片`;
+  $("mainMeta").textContent = `${curProj.name} · 共 ${allRecs.length} 条工序记录`;
+  $("newRecBtn").classList.remove("hidden");
+  $("exportBtn").classList.toggle("hidden", allRecs.length === 0);
+  $("diseaseChips").classList.add("hidden");
+
+  const filtered = allRecs
+    .filter(r => !state.selectedProcess || r.processName === state.selectedProcess)
+    .sort((a, b) => {
+      const da = a.direction === "上行" ? 0 : 1, db = b.direction === "上行" ? 0 : 1;
+      if (da !== db) return da - db;
+      const ca = parseChainage(a.startChainage) ?? parseChainage(a.endChainage);
+      const cb = parseChainage(b.startChainage) ?? parseChainage(b.endChainage);
+      const ka = ca === null ? Infinity : ca, kb = cb === null ? Infinity : cb;
+      if (ka !== kb) return ka - kb;
+      return a.createdAt - b.createdAt;
+    });
+
+  const photosByRec = new Map();
+  for (const ph of state.photos.values()) {
+    if (!ph.deletedAt) {
+      if (!photosByRec.has(ph.recordId)) photosByRec.set(ph.recordId, []);
+      photosByRec.get(ph.recordId).push(ph);
+    }
+  }
+
+  $("recList").innerHTML = filtered.length ? filtered.map((r, idx) => {
+    const phs = (photosByRec.get(r.id) || []).sort((a,b) => a.takenAt - b.takenAt);
+    const attr = [
+      r.workDate ? `施工日期 ${esc(r.workDate)}` : "",
+      r.createdBy ? `${esc(r.createdBy)} 创建` : "",
+      r.updatedBy && r.updatedBy !== r.createdBy ? `${esc(r.updatedBy)} 修改` : "",
+      fmtTime(r.updatedAt || r.createdAt),
+    ].filter(Boolean).join(" · ");
+    const thumbs = phs.map(ph => {
+      const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
+      const imgTag = ph.hasFile ? `<img src="${url}" loading="lazy" alt="${esc(ph.type)}" />` : `<div style="height:78px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#999">上传中</div>`;
+      return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(ph.type)}</div></div>`;
+    }).join("");
+    const delBtn = canDelete(r.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="deleteProcessRecord('${esc(r.id)}')">删除</button>` : "";
+    return `<div class="rec-card">
+      <div class="rec-top">
+        <div class="idx-badge">${idx + 1}</div>
+        <div class="rec-main">
+          <div class="rec-title">${esc(r.processName)} · ${esc(r.direction)} ${esc(fmtProcessLoc(r))}</div>
+          <div class="rec-sub">${r.remark ? "备注：" + esc(r.remark) : "无备注"} · ${phs.length} 张照片</div>
+          <div class="rec-attr">${attr}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-outline btn-sm" onclick="openProcessRecordModal('${esc(r.id)}')">编辑 / 照片</button>
+          ${delBtn}
+        </div>
+      </div>
+      ${phs.length ? `<div class="photo-strip">${thumbs}</div>` : ""}
+    </div>`;
+  }).join("") : `<div class="empty">当前工序暂无记录，点击右上角「+ 新建记录」即可录入。</div>`;
+}
+
+window.selectProcess = p => { state.selectedProcess = p; renderAll(); };
+
+$("addProcTypeBtn").onclick = async () => {
+  const name = prompt("新增自定义工序名称：");
+  if (!name || !name.trim()) return;
+  const trimmed = name.trim();
+  const list = [...processTypesList()];
+  if (!list.includes(trimmed)) {
+    list.push(trimmed);
+    const nextDicts = { ...state.dicts, processes: list };
+    await pushPayload({ configs: [{ key: "dicts", value: nextDicts, updatedAt: Date.now() }] });
+  }
+  state.selectedProcess = trimmed;
+  renderAll();
+};
+
+const _origNewRecClick = $("newRecBtn").onclick;
+$("newRecBtn").onclick = () => {
+  if (state.mode === "process") openProcessRecordModal();
+  else if (_origNewRecClick) _origNewRecClick();
+};
+
+window.openProcessRecordModal = (id = "") => {
+  const ex = id ? state.processRecords.get(id) : null;
+  const procs = [...new Set([...processTypesList(), ...(ex ? [ex.processName] : [])])];
+  const curProc = ex?.processName || state.selectedProcess || procs[0];
+  const dir = ex?.direction || "上行";
+  const today = new Date().toISOString().slice(0, 10);
+  const pTypes = processPhotoTypes();
+  openModal(`<h3>${ex ? "编辑工序记录" : "新建工序记录"}</h3>
+    <div class="field"><label>施工工序</label><select id="mpProc">${procs.map(p => `<option ${p===curProc?"selected":""}>${esc(p)}</option>`).join("")}</select></div>
+    <div class="row2">
+      <div class="field"><label>方向</label><select id="mpDir"><option ${dir==="上行"?"selected":""}>上行</option><option ${dir==="下行"?"selected":""}>下行</option></select></div>
+      <div class="field"><label>施工日期</label><input id="mpDate" type="date" value="${esc(ex?.workDate || today)}" /></div>
+    </div>
+    <div class="row2">
+      <div class="field"><label>起点桩号（可只填起点）</label><input id="mpStart" value="${esc(ex?.startChainage || "")}" placeholder="如 K12+350 或 12.350" /></div>
+      <div class="field"><label>终点桩号（单点可留空）</label><input id="mpEnd" value="${esc(ex?.endChainage || "")}" placeholder="如 K12+500（可选）" /></div>
+    </div>
+    <div class="field"><label>备注</label><textarea id="mpRemark" placeholder="施工情况、材料或部位说明">${esc(ex?.remark || "")}</textarea></div>
+    <div class="field"><label>上传工序照片（可选，支持多选）</label>
+      <div style="display:flex;gap:8px;align-items:center">
+        <select id="mpPhType" style="width:140px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+        <input id="mpPhFiles" type="file" accept="image/*" multiple style="flex:1" />
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-outline" onclick="closeModal()">取消</button>
+      <button id="saveProcRecBtn" class="btn btn-primary" onclick="saveProcessRecord('${esc(id)}')">保存并上传</button>
+    </div>`);
+};
+
+window.saveProcessRecord = async id => {
+  const btn = $("saveProcRecBtn"); btn.disabled = true; btn.textContent = "保存中…";
+  try {
+    const now = Date.now();
+    const recId = id || uuid();
+    const ex = id ? state.processRecords.get(id) : null;
+    const files = [...($("mpPhFiles").files || [])];
+    const phType = $("mpPhType").value;
+    const newPhotos = files.map((f, i) => ({
+      id: uuid(), recordId: recId, type: phType, fileName: f.name || "photo.jpg",
+      takenAt: now + i, uploadedBy: state.userName, updatedAt: now,
+    }));
+    await pushPayload({
+      processRecords: [{
+        id: recId, projectId: state.selectedProjectId,
+        processName: $("mpProc").value, direction: $("mpDir").value,
+        startChainage: $("mpStart").value.trim(), endChainage: $("mpEnd").value.trim(),
+        workDate: $("mpDate").value || new Date().toISOString().slice(0, 10),
+        remark: $("mpRemark").value.trim(),
+        createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now,
+      }],
+      photos: newPhotos,
+    });
+    for (let i = 0; i < files.length; i++) {
+      const fd = new FormData();
+      fd.append("file", files[i]);
+      await api(`/api/photos/${encodeURIComponent(newPhotos[i].id)}`, { method: "POST", body: fd });
+    }
+    if (files.length) await pullSync(false);
+    closeModal();
+  } catch (e) {
+    alert("保存失败：" + e.message);
+    btn.disabled = false; btn.textContent = "保存并上传";
+  }
+};
+
+window.deleteProcessRecord = async id => {
+  const r = state.processRecords.get(id);
+  if (!r || !confirm(`确定删除 ${r.processName} ${r.direction} ${fmtProcessLoc(r)} ？`)) return;
+  await pushPayload({ processRecords: [{ ...r, updatedAt: Date.now(), deletedAt: Date.now() }] });
+};
+
+window.doExportProcessWord = async () => {
+  const processes = [...document.querySelectorAll(".expProcChk:checked")].map(el => el.value);
+  if (!processes.length) return alert("请至少勾选一项");
+  const btn = $("doExpBtn"); btn.disabled = true; btn.textContent = "生成中…";
+  try {
+    const resp = await api("/api/export/process_docx", {
+      method: "POST",
+      json: { projectId: state.selectedProjectId, processes },
+    });
+    const blob = await resp.blob();
+    const cd = resp.headers.get("Content-Disposition") || "";
+    const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+    const fname = m ? decodeURIComponent(m[1]) : "现场工序照片汇总.docx";
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = fname;

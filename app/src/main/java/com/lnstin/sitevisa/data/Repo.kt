@@ -128,16 +128,34 @@ object Repo {
                     updatedAt = if (s.updatedAt > 0L) s.updatedAt else s.createdAt,
                 )
             }
+            val rawProcRecords = (d.processRecords ?: emptyList()).map { r ->
+                r.copy(
+                    createdBy = r.createdBy.orEmpty(),
+                    updatedBy = r.updatedBy.orEmpty(),
+                    updatedAt = if (r.updatedAt > 0L) r.updatedAt else r.createdAt,
+                    photos = (r.photos ?: emptyList()).map { ph ->
+                        ph.copy(
+                            uploadedBy = ph.uploadedBy.orEmpty(),
+                            updatedAt = if (ph.updatedAt > 0L) ph.updatedAt else ph.takenAt,
+                        )
+                    },
+                )
+            }
+            val procTypes = (d.processTypes ?: emptyList()).ifEmpty { Dict.defaultProcesses }
+            val procPhotoTypes = (d.processPhotoTypes ?: emptyList()).ifEmpty { Dict.defaultProcessPhotoTypes }
             AppData(
                 presetVersion = d.presetVersion,
                 projects = rawProjects,
                 sections = rawSections,
                 records = rawRecords,
+                processRecords = rawProcRecords,
                 visaTypes = mergedVisaTypes,
                 diseasesByVisaType = mergedDiseases,
                 diseaseSpecs = d.diseaseSpecs ?: emptyMap(),
                 photoTypes = if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes,
                 methodsByDisease = d.methodsByDisease ?: emptyMap(),
+                processTypes = procTypes,
+                processPhotoTypes = procPhotoTypes,
                 gpsCalibrations = d.gpsCalibrations ?: emptyMap(),
                 configUpdatedAt = d.configUpdatedAt,
                 configDirty = d.configDirty,
@@ -206,6 +224,16 @@ object Repo {
         val secIds = data.sections.filter { it.projectId == id && it.deletedAt == null }.map { it.id }.toSet()
         softDeleteRecordsWhere(now, u) { it.sectionId in secIds }
         update { d ->
+            val pRecs = d.processRecords.map { pr ->
+                if (pr.projectId == id && pr.deletedAt == null) {
+                    pr.copy(
+                        deletedAt = now, updatedAt = now, updatedBy = u, dirty = true,
+                        photos = pr.photos.map { ph ->
+                            if (ph.deletedAt == null) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+                        },
+                    )
+                } else pr
+            }
             d.copy(
                 projects = d.projects.map {
                     if (it.id == id) it.copy(deletedAt = now, updatedAt = now, updatedBy = u, dirty = true) else it
@@ -213,6 +241,7 @@ object Repo {
                 sections = d.sections.map {
                     if (it.projectId == id && it.deletedAt == null) it.copy(deletedAt = now, updatedAt = now, updatedBy = u, dirty = true) else it
                 },
+                processRecords = pRecs,
                 gpsCalibrations = d.gpsCalibrations - id,
             )
         }
@@ -634,7 +663,9 @@ object Repo {
     }
 
     fun addPhoto(recordId: String, type: String, fileName: String) {
-        if (record(recordId) == null) {
+        val isRec = record(recordId) != null
+        val isProc = !isRec && processRecord(recordId) != null
+        if (!isRec && !isProc) {
             File(photoDir, fileName).delete()
             return
         }
@@ -650,29 +681,200 @@ object Repo {
             dirty = true,
         )
         compressPhotoTo2048(File(photoDir, fileName), thumbFile(ph))
-        updateRecord(recordId) { it.copy(photos = it.photos + ph) }
+        if (isRec) updateRecord(recordId) { it.copy(photos = it.photos + ph) }
+        else updateProcessRecord(recordId) { it.copy(photos = it.photos + ph) }
     }
 
     fun changePhotoType(recordId: String, photoId: String, newType: String) {
         val n = newType.trim()
         if (n.isEmpty()) return
         val now = System.currentTimeMillis()
-        updateRecord(recordId) { r ->
-            r.copy(photos = r.photos.map { p ->
-                if (p.id == photoId) p.copy(type = n, updatedAt = now, dirty = true) else p
-            })
+        if (record(recordId) != null) {
+            updateRecord(recordId) { r ->
+                r.copy(photos = r.photos.map { p ->
+                    if (p.id == photoId) p.copy(type = n, updatedAt = now, dirty = true) else p
+                })
+            }
+        } else if (processRecord(recordId) != null) {
+            updateProcessRecord(recordId) { r ->
+                r.copy(photos = r.photos.map { p ->
+                    if (p.id == photoId) p.copy(type = n, updatedAt = now, dirty = true) else p
+                })
+            }
         }
     }
 
     fun deletePhoto(recordId: String, photoId: String) {
-        val p = record(recordId)?.photos?.find { it.id == photoId } ?: return
+        val p = (record(recordId)?.photos ?: processRecord(recordId)?.photos)?.find { it.id == photoId } ?: return
         photoFile(p).delete()
         thumbFile(p).delete()
         val now = System.currentTimeMillis()
-        updateRecord(recordId) { r ->
-            r.copy(photos = r.photos.map { ph ->
-                if (ph.id == photoId) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+        if (record(recordId) != null) {
+            updateRecord(recordId) { r ->
+                r.copy(photos = r.photos.map { ph ->
+                    if (ph.id == photoId) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+                })
+            }
+        } else {
+            updateProcessRecord(recordId) { r ->
+                r.copy(photos = r.photos.map { ph ->
+                    if (ph.id == photoId) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+                })
+            }
+        }
+    }
+
+    // ---------- 工序照片记录 ----------
+
+    fun processes(): List<String> = data.processTypes.ifEmpty { Dict.defaultProcesses }
+
+    fun processPhotoTypes(): List<String> = data.processPhotoTypes.ifEmpty { Dict.defaultProcessPhotoTypes }
+
+    fun processRecords(projectId: String, processName: String? = null): List<ProcessRecord> =
+        data.processRecords
+            .filter {
+                it.deletedAt == null && it.projectId == projectId &&
+                    (processName == null || it.processName == processName)
+            }
+            .sortedWith(
+                compareBy<ProcessRecord>(
+                    { if (it.direction == "上行") 0 else 1 },
+                    { (parseChainageMeters(it.startChainage) ?: parseChainageMeters(it.endChainage))?.toDouble() ?: Double.MAX_VALUE },
+                    { it.createdAt },
+                ),
+            )
+
+    fun processRecord(id: String): ProcessRecord? =
+        data.processRecords.find { it.id == id && it.deletedAt == null }
+
+    fun createProcessRecord(projectId: String, processName: String): ProcessRecord {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date(now))
+        val r = ProcessRecord(
+            projectId = projectId,
+            processName = processName,
+            workDate = today,
+            createdAt = now,
+            createdBy = u,
+            updatedAt = now,
+            updatedBy = u,
+            dirty = true,
+        )
+        update { d -> d.copy(processRecords = d.processRecords + r) }
+        return r
+    }
+
+    fun updateProcessRecord(id: String, block: (ProcessRecord) -> ProcessRecord) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            d.copy(processRecords = d.processRecords.map {
+                if (it.id == id) block(it).copy(updatedAt = now, updatedBy = u, dirty = true) else it
             })
+        }
+    }
+
+    fun deleteProcessRecord(id: String) {
+        val target = data.processRecords.find { it.id == id } ?: return
+        target.photos.forEach { p ->
+            photoFile(p).delete()
+            thumbFile(p).delete()
+        }
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            if (target.createdBy.isEmpty() && target.dirty) {
+                d.copy(processRecords = d.processRecords.filterNot { it.id == id })
+            } else {
+                d.copy(processRecords = d.processRecords.map { pr ->
+                    if (pr.id == id && pr.deletedAt == null) {
+                        pr.copy(
+                            deletedAt = now, updatedAt = now, updatedBy = u, dirty = true,
+                            photos = pr.photos.map { ph ->
+                                if (ph.deletedAt == null) ph.copy(deletedAt = now, updatedAt = now, dirty = true) else ph
+                            },
+                        )
+                    } else pr
+                })
+            }
+        }
+    }
+
+    fun discardBlankProcessRecord(id: String) {
+        val r = processRecord(id) ?: return
+        if (r.isBlank()) deleteProcessRecord(id)
+    }
+
+    fun addProcessType(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        updateConfig { d ->
+            if (n in d.processTypes) d else d.copy(processTypes = d.processTypes + n)
+        }
+    }
+
+    fun renameProcessType(oldName: String, newName: String) {
+        val n = newName.trim()
+        if (n.isEmpty() || n == oldName) return
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        update { d ->
+            val nextList = d.processTypes.map { if (it == oldName) n else it }.distinct()
+            val nextRecs = d.processRecords.map { pr ->
+                if (pr.processName == oldName && pr.deletedAt == null) {
+                    pr.copy(processName = n, updatedAt = now, updatedBy = u, dirty = true)
+                } else pr
+            }
+            d.copy(processTypes = nextList, processRecords = nextRecs, configUpdatedAt = now, configDirty = true)
+        }
+    }
+
+    fun deleteProcessType(name: String) {
+        updateConfig { d ->
+            val next = d.processTypes.filterNot { it == name }
+            d.copy(processTypes = next.ifEmpty { Dict.defaultProcesses })
+        }
+    }
+
+    fun moveProcessType(name: String, delta: Int) {
+        updateConfig { d ->
+            val list = d.processTypes.toMutableList()
+            val i = list.indexOf(name)
+            val j = i + delta
+            if (i < 0 || j !in list.indices) return@updateConfig d
+            list.add(j, list.removeAt(i))
+            d.copy(processTypes = list)
+        }
+    }
+
+    fun resetProcessTypes() {
+        updateConfig { d -> d.copy(processTypes = Dict.defaultProcesses) }
+    }
+
+    fun addProcessPhotoType(name: String) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        updateConfig { d ->
+            if (n in d.processPhotoTypes) d else d.copy(processPhotoTypes = d.processPhotoTypes + n)
+        }
+    }
+
+    fun deleteProcessPhotoType(name: String) {
+        updateConfig { d ->
+            val next = d.processPhotoTypes.filterNot { it == name }
+            d.copy(processPhotoTypes = next.ifEmpty { Dict.defaultProcessPhotoTypes })
+        }
+    }
+
+    fun moveProcessPhotoType(name: String, delta: Int) {
+        updateConfig { d ->
+            val list = d.processPhotoTypes.toMutableList()
+            val i = list.indexOf(name)
+            val j = i + delta
+            if (i < 0 || j !in list.indices) return@updateConfig d
+            list.add(j, list.removeAt(i))
+            d.copy(processPhotoTypes = list)
         }
     }
 
@@ -805,6 +1007,20 @@ object Repo {
                         r
                     }
                 },
+                processRecords = d.processRecords.map { pr ->
+                    if (pr.deletedAt == null) {
+                        pr.copy(
+                            dirty = true,
+                            createdBy = pr.createdBy.ifEmpty { u },
+                            updatedBy = pr.updatedBy.ifEmpty { u },
+                            photos = pr.photos.map { ph ->
+                                if (ph.deletedAt == null) ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u }) else ph
+                            },
+                        )
+                    } else {
+                        pr
+                    }
+                },
                 configUpdatedAt = max(d.configUpdatedAt, now),
                 configDirty = true,
             )
@@ -817,6 +1033,7 @@ object Repo {
         recordIds: Set<String>,
         photoIds: Set<String>,
         pushedConfigAt: Long?,
+        processRecordIds: Set<String> = emptySet(),
     ) {
         update(triggerSync = false) { d ->
             d.copy(
@@ -827,6 +1044,11 @@ object Repo {
                     val phs = r.photos.map { ph -> if (ph.id in photoIds) ph.copy(dirty = false) else ph }
                     r.copy(dirty = rDirty, photos = phs)
                 },
+                processRecords = d.processRecords.map { pr ->
+                    val prDirty = if (pr.id in processRecordIds) false else pr.dirty
+                    val phs = pr.photos.map { ph -> if (ph.id in photoIds) ph.copy(dirty = false) else ph }
+                    pr.copy(dirty = prDirty, photos = phs)
+                },
                 configDirty = if (pushedConfigAt != null && d.configUpdatedAt <= pushedConfigAt) false else d.configDirty,
             )
         }
@@ -834,15 +1056,22 @@ object Repo {
 
     fun markPhotoUploaded(photoId: String) {
         update(triggerSync = false) { d ->
-            d.copy(records = d.records.map { r ->
-                if (r.photos.any { it.id == photoId }) {
-                    r.copy(photos = r.photos.map { p ->
-                        if (p.id == photoId) p.copy(uploaded = true, dirty = false) else p
-                    })
-                } else {
-                    r
-                }
-            })
+            d.copy(
+                records = d.records.map { r ->
+                    if (r.photos.any { it.id == photoId }) {
+                        r.copy(photos = r.photos.map { p ->
+                            if (p.id == photoId) p.copy(uploaded = true, dirty = false) else p
+                        })
+                    } else r
+                },
+                processRecords = d.processRecords.map { pr ->
+                    if (pr.photos.any { it.id == photoId }) {
+                        pr.copy(photos = pr.photos.map { p ->
+                            if (p.id == photoId) p.copy(uploaded = true, dirty = false) else p
+                        })
+                    } else pr
+                },
+            )
         }
     }
 
@@ -855,6 +1084,7 @@ object Repo {
         remoteDictsUpdatedAt: Long,
         remoteCalibrations: Map<String, GpsCalibration>?,
         remoteCalUpdatedAt: Long,
+        remoteProcessRecords: List<RemoteProcessRecord> = emptyList(),
     ) {
         update(triggerSync = false) { d ->
             val projMap = d.projects.associateBy { it.id }.toMutableMap()
@@ -907,11 +1137,38 @@ object Repo {
                 }
             }
 
-            // 按 recordId 合并照片
+            val procRecMap = d.processRecords.associateBy { it.id }.toMutableMap()
+            for (rpr in remoteProcessRecords) {
+                val loc = procRecMap[rpr.id]
+                if (loc == null || rpr.updatedAt >= loc.updatedAt) {
+                    procRecMap[rpr.id] = ProcessRecord(
+                        id = rpr.id,
+                        projectId = rpr.projectId,
+                        processName = rpr.processName,
+                        direction = rpr.direction,
+                        startChainage = rpr.startChainage,
+                        endChainage = rpr.endChainage,
+                        workDate = rpr.workDate,
+                        remark = rpr.remark,
+                        createdAt = rpr.createdAt,
+                        createdBy = rpr.createdBy,
+                        updatedAt = rpr.updatedAt,
+                        updatedBy = rpr.updatedBy,
+                        deletedAt = rpr.deletedAt,
+                        dirty = false,
+                        photos = loc?.photos ?: emptyList(),
+                    )
+                }
+            }
+
+            // 按 recordId 合并照片（同时覆盖签证记录与工序记录）
             val phByRec = remotePhotos.groupBy { it.recordId }
             for ((recId, rPhs) in phByRec) {
-                val rec = recMap[recId] ?: continue
-                val phMap = rec.photos.associateBy { it.id }.toMutableMap()
+                val rec = recMap[recId]
+                val pRec = if (rec == null) procRecMap[recId] else null
+                if (rec == null && pRec == null) continue
+                val existingPhotos = rec?.photos ?: pRec!!.photos
+                val phMap = existingPhotos.associateBy { it.id }.toMutableMap()
                 for (rph in rPhs) {
                     val loc = phMap[rph.id]
                     if (loc == null || rph.updatedAt >= loc.updatedAt) {
@@ -934,13 +1191,16 @@ object Repo {
                         }
                     }
                 }
-                recMap[recId] = rec.copy(photos = phMap.values.sortedBy { it.takenAt })
+                val sortedPhs = phMap.values.sortedBy { it.takenAt }
+                if (rec != null) recMap[recId] = rec.copy(photos = sortedPhs)
+                else procRecMap[recId] = pRec!!.copy(photos = sortedPhs)
             }
 
             var nextD = d.copy(
                 projects = projMap.values.toList(),
                 sections = secMap.values.toList(),
                 records = recMap.values.toList(),
+                processRecords = procRecMap.values.toList(),
             )
 
             if (remoteDicts != null && remoteDictsUpdatedAt >= d.configUpdatedAt) {
@@ -968,6 +1228,8 @@ object Repo {
                     val vs = (v as? List<*>)?.mapNotNull { it?.toString() } ?: return@mapNotNull null
                     ks to vs
                 }?.toMap()
+                val procs = (remoteDicts["processes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }
+                val ppt = (remoteDicts["processPhotoTypes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }
 
                 nextD = nextD.copy(
                     visaTypes = vt?.ifEmpty { null } ?: nextD.visaTypes,
@@ -975,6 +1237,8 @@ object Repo {
                     diseaseSpecs = specs ?: nextD.diseaseSpecs,
                     photoTypes = pt?.ifEmpty { null } ?: nextD.photoTypes,
                     methodsByDisease = mbd ?: nextD.methodsByDisease,
+                    processTypes = procs?.ifEmpty { null } ?: nextD.processTypes,
+                    processPhotoTypes = ppt?.ifEmpty { null } ?: nextD.processPhotoTypes,
                     configUpdatedAt = max(nextD.configUpdatedAt, remoteDictsUpdatedAt),
                     configDirty = false,
                 )

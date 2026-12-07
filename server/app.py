@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Uploa
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from PIL import Image, ImageOps
 
-from docx_export import build_docx, parse_chainage
+from docx_export import build_docx, build_process_docx, parse_chainage
 
 
 def _load_dotenv(path: str):
@@ -108,6 +108,22 @@ def _init_db():
                     chainage TEXT NOT NULL DEFAULT '',
                     quantity TEXT NOT NULL DEFAULT '',
                     method TEXT NOT NULL DEFAULT '',
+                    remark TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    created_by TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL,
+                    updated_by TEXT NOT NULL DEFAULT '',
+                    deleted_at INTEGER,
+                    seq INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS process_records (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    process_name TEXT NOT NULL DEFAULT '',
+                    direction TEXT NOT NULL DEFAULT '上行',
+                    start_chainage TEXT NOT NULL DEFAULT '',
+                    end_chainage TEXT NOT NULL DEFAULT '',
+                    work_date TEXT NOT NULL DEFAULT '',
                     remark TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     created_by TEXT NOT NULL DEFAULT '',
@@ -348,6 +364,25 @@ def _row_to_photo(r: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def _row_to_process_record(r: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": r["id"],
+        "projectId": r["project_id"],
+        "processName": r["process_name"],
+        "direction": r["direction"],
+        "startChainage": r["start_chainage"],
+        "endChainage": r["end_chainage"],
+        "workDate": r["work_date"],
+        "remark": r["remark"],
+        "createdAt": r["created_at"],
+        "createdBy": r["created_by"],
+        "updatedAt": r["updated_at"],
+        "updatedBy": r["updated_by"],
+        "deletedAt": r["deleted_at"],
+        "seq": r["seq"],
+    }
+
+
 @app.get("/api/sync/pull")
 def sync_pull(since: int = Query(default=0, ge=0), user: dict[str, Any] = Depends(current_user)):
     c = _conn()
@@ -357,6 +392,7 @@ def sync_pull(since: int = Query(default=0, ge=0), user: dict[str, Any] = Depend
         projects = [_row_to_project(r) for r in c.execute(f"SELECT * FROM projects WHERE seq > ?{del_filter} ORDER BY seq", (since,))]
         sections = [_row_to_section(r) for r in c.execute(f"SELECT * FROM sections WHERE seq > ?{del_filter} ORDER BY seq", (since,))]
         records = [_row_to_record(r) for r in c.execute(f"SELECT * FROM records WHERE seq > ?{del_filter} ORDER BY seq", (since,))]
+        process_records = [_row_to_process_record(r) for r in c.execute(f"SELECT * FROM process_records WHERE seq > ?{del_filter} ORDER BY seq", (since,))]
         photos = [_row_to_photo(r) for r in c.execute(f"SELECT * FROM photos WHERE seq > ?{del_filter} ORDER BY seq", (since,))]
         configs = []
         for r in c.execute("SELECT * FROM shared_config WHERE seq > ? ORDER BY seq", (since,)):
@@ -372,6 +408,7 @@ def sync_pull(since: int = Query(default=0, ge=0), user: dict[str, Any] = Depend
             "projects": projects,
             "sections": sections,
             "records": records,
+            "processRecords": process_records,
             "photos": photos,
             "configs": configs,
         }
@@ -524,6 +561,58 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                             created_by,
                             upd_at,
                             user["name"],
+                            int(del_at) if del_at is not None else None,
+                            seq,
+                        ),
+                    )
+                    changed = True
+
+            for pr in body.get("processRecords") or []:
+                prid = str(pr.get("id", "")).strip()
+                if not prid:
+                    continue
+                ex = c.execute("SELECT * FROM process_records WHERE id=?", (prid,)).fetchone()
+                del_at = pr.get("deletedAt")
+                upd_at = int(pr.get("updatedAt") or now_ms)
+                if del_at is not None and ex is not None and not _can_delete(ex["created_by"], user):
+                    rejected.append({"type": "processRecord", "id": prid, "reason": "仅管理员或创建人可删除工序记录"})
+                    continue
+                if ex is None or upd_at >= ex["updated_at"]:
+                    created_by = (ex["created_by"] if ex and ex["created_by"] else str(pr.get("createdBy") or user["name"]))
+                    seq = _next_seq(c)
+                    c.execute(
+                        """
+                        INSERT INTO process_records (id, project_id, process_name, direction, start_chainage,
+                                                     end_chainage, work_date, remark, created_at, created_by,
+                                                     updated_at, updated_by, deleted_at, seq)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(id) DO UPDATE SET
+                            project_id=excluded.project_id,
+                            process_name=excluded.process_name,
+                            direction=excluded.direction,
+                            start_chainage=excluded.start_chainage,
+                            end_chainage=excluded.end_chainage,
+                            work_date=excluded.work_date,
+                            remark=excluded.remark,
+                            created_by=excluded.created_by,
+                            updated_at=excluded.updated_at,
+                            updated_by=excluded.updated_by,
+                            deleted_at=excluded.deleted_at,
+                            seq=excluded.seq
+                        """,
+                        (
+                            prid,
+                            str(pr.get("projectId", "")),
+                            str(pr.get("processName", "")),
+                            str(pr.get("direction", "上行")),
+                            str(pr.get("startChainage", "")),
+                            str(pr.get("endChainage", "")),
+                            str(pr.get("workDate", "")),
+                            str(pr.get("remark", "")),
+                            int(pr.get("createdAt") or (ex["created_at"] if ex else now_ms)),
+                            created_by,
+                            upd_at,
+                            str(pr.get("updatedBy") or user["name"]),
                             int(del_at) if del_at is not None else None,
                             seq,
                         ),
@@ -774,6 +863,86 @@ async def export_docx(request: Request, user: dict[str, Any] = Depends(current_u
     suffix = groups[0][0] if len(groups) == 1 else "病害汇总"
     stamp = time.strftime("%Y%m%d_%H%M")
     fname = f"{sec_name}_{suffix}_现场签证_{stamp}.docx"
+    encoded_name = urllib.parse.quote(fname)
+    return Response(
+        content=doc_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+    )
+
+
+@app.post("/api/export/process_docx")
+async def export_process_docx(request: Request, user: dict[str, Any] = Depends(current_user)):
+    body = await request.json()
+    project_id = str(body.get("projectId", "")).strip()
+    procs_req = body.get("processes")
+
+    c = _conn()
+    try:
+        proj_row = c.execute("SELECT * FROM projects WHERE id=? AND deleted_at IS NULL", (project_id,)).fetchone()
+        if not proj_row:
+            raise HTTPException(status_code=404, detail="项目不存在")
+
+        cfg_row = c.execute("SELECT value_json FROM shared_config WHERE key='dicts'").fetchone()
+        dicts = json.loads(cfg_row["value_json"]) if cfg_row else {}
+        known_photo_types = dicts.get("processPhotoTypes") or ["施工前", "施工中", "施工后", "检测", "举牌"]
+        dict_processes = dicts.get("processes") or []
+
+        rec_rows = c.execute(
+            "SELECT * FROM process_records WHERE project_id=? AND deleted_at IS NULL",
+            (project_id,),
+        ).fetchall()
+        ph_by_rec: dict[str, list[dict[str, Any]]] = {}
+        if rec_rows:
+            rec_ids = [r["id"] for r in rec_rows]
+            qmarks = ",".join("?" for _ in rec_ids)
+            for pr in c.execute(f"SELECT * FROM photos WHERE record_id IN ({qmarks}) AND deleted_at IS NULL ORDER BY taken_at", rec_ids):
+                ph_by_rec.setdefault(pr["record_id"], []).append(_row_to_photo(pr))
+    finally:
+        c.close()
+
+    all_recs = []
+    for r in rec_rows:
+        rd = _row_to_process_record(r)
+        rd["photos"] = ph_by_rec.get(rd["id"], [])
+        if rd["startChainage"].strip() or rd["endChainage"].strip() or rd["photos"]:
+            all_recs.append(rd)
+
+    if not all_recs:
+        raise HTTPException(status_code=400, detail="该项目下没有可导出的工序记录")
+
+    def sort_rec(rec: dict[str, Any]):
+        d_idx = 0 if rec["direction"] == "上行" else (1 if rec["direction"] == "下行" else 2)
+        ch = parse_chainage(rec["startChainage"]) or parse_chainage(rec["endChainage"])
+        ch_key = float(ch) if ch is not None else float("inf")
+        return (d_idx, ch_key, rec["createdAt"])
+
+    if isinstance(procs_req, list) and procs_req:
+        order_list = [str(x) for x in procs_req]
+    else:
+        present = list(dict.fromkeys(r["processName"] for r in all_recs))
+        order_list = list(dict.fromkeys([p for p in dict_processes if p in present] + present))
+
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    for p in order_list:
+        sub = sorted([r for r in all_recs if r["processName"] == p], key=sort_rec)
+        if sub:
+            groups.append((p, sub))
+
+    if not groups:
+        raise HTTPException(status_code=400, detail="所选工序下没有可导出的记录")
+
+    doc_bytes = await asyncio.to_thread(
+        build_process_docx,
+        _row_to_project(proj_row),
+        groups,
+        PHOTO_DIR,
+        known_photo_types,
+    )
+
+    suffix = groups[0][0] if len(groups) == 1 else "工序汇总"
+    stamp = time.strftime("%Y%m%d_%H%M")
+    fname = f"{proj_row['name']}_{suffix}_工序照片_{stamp}.docx"
     encoded_name = urllib.parse.quote(fname)
     return Response(
         content=doc_bytes,

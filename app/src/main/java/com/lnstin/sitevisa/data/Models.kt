@@ -69,6 +69,28 @@ data class Record(
             photos.none { it.deletedAt == null }
 }
 
+data class ProcessRecord(
+    val id: String = newId(),
+    val projectId: String = "",
+    val processName: String = "",
+    val direction: String = "上行",
+    val startChainage: String = "",
+    val endChainage: String = "",
+    val workDate: String = "",
+    val remark: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val createdBy: String = "",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val updatedBy: String = "",
+    val deletedAt: Long? = null,
+    val dirty: Boolean = false,
+    val photos: List<Photo> = emptyList(),
+) {
+    fun isBlank(): Boolean =
+        startChainage.isBlank() && endChainage.isBlank() && remark.isBlank() &&
+            photos.none { it.deletedAt == null }
+}
+
 data class GpsCalibration(
     val dx: Double = 0.0,
     val dy: Double = 0.0,
@@ -98,11 +120,14 @@ data class AppData(
     val projects: List<Project> = emptyList(),
     val sections: List<Section> = emptyList(),
     val records: List<Record> = emptyList(),
+    val processRecords: List<ProcessRecord> = emptyList(),
     val visaTypes: List<String> = Dict.defaultVisaTypes,
     val diseasesByVisaType: Map<String, List<String>> = emptyMap(),
     val diseaseSpecs: Map<String, DiseaseSpec> = emptyMap(),
     val photoTypes: List<String> = Dict.defaultPhotoTypes,
     val methodsByDisease: Map<String, List<String>> = emptyMap(),
+    val processTypes: List<String> = Dict.defaultProcesses,
+    val processPhotoTypes: List<String> = Dict.defaultProcessPhotoTypes,
     val gpsCalibrations: Map<String, GpsCalibration> = emptyMap(),
     val configUpdatedAt: Long = 0L,
     val configDirty: Boolean = false,
@@ -110,7 +135,7 @@ data class AppData(
 
 /** 字典：默认签证类型 / 病害类型 / 照片类型 / 处置方案 */
 object Dict {
-    const val PRESET_VERSION = 2
+    const val PRESET_VERSION = 3
     const val DEFAULT_PROJECT = "S36亭枫高速公路长周期综合养护工程（2025-2033年）"
     const val DEFAULT_VISA_TYPE = "路面病害处置"
 
@@ -124,6 +149,29 @@ object Dict {
     val commonUnits = listOf("㎡", "m", "m³", "处", "块", "个", "套")
     val corePhotoTypes = listOf("铣刨前", "铣刨后", "处置")
     val defaultPhotoTypes = listOf("铣刨前", "铣刨后", "处置", "举牌确认", "其他")
+    val defaultProcessPhotoTypes = listOf("施工前", "施工中", "施工后", "检测", "举牌")
+    val defaultProcesses = listOf(
+        "沥青路面铣刨",
+        "透层/粘层/封层洒布",
+        "沥青下面层摊铺碾压",
+        "沥青中面层摊铺碾压",
+        "沥青上面层摊铺碾压",
+        "沥青冷再生/热再生",
+        "微表处/超薄磨耗层",
+        "路面灌缝/贴缝",
+        "桥面防水粘结层施工",
+        "水稳基层摊铺碾压",
+        "级配碎石底基层施工",
+        "水泥混凝土路面浇筑/切缝",
+        "桥梁伸缩缝安装",
+        "桥面铺装钢筋/混凝土",
+        "支座更换/顶升",
+        "路基边坡防护砌筑",
+        "排水边沟/盲沟施工",
+        "交通标线施划",
+        "波形护栏安装",
+        "交通标志/隔音屏安装",
+    )
 
     fun defaultDiseasesFor(visaType: String): List<String> = when (visaType) {
         "路面病害处置" -> listOf(

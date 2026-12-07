@@ -424,6 +424,15 @@ fun VisaTypesScreen(nav: Nav, projectId: String) {
             contentPadding = listPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item(key = "__process_entry__") {
+                val procRecCount = Repo.processRecords(projectId).size
+                ItemCard(
+                    title = "现场工序照片记录",
+                    subtitle = "按施工工序录入起止桩号及施工前/中/后照片",
+                    badge = "$procRecCount 条",
+                    onClick = { nav.go(Screen.Processes(projectId)) },
+                )
+            }
             items(itemsList, key = { it }) { v ->
                 ItemCard(
                     title = v,
@@ -1225,7 +1234,9 @@ fun SyncSettingsScreen(nav: Nav) {
     val scope = rememberCoroutineScope()
     val acc = SyncManager.account
 
-    var serverUrl by remember(acc.serverUrl) { mutableStateOf(acc.serverUrl) }
+    var serverUrl by remember(acc.serverUrl) {
+        mutableStateOf(acc.serverUrl.ifBlank { "https://srbg.lnstin.com:8443" })
+    }
     var userName by remember(acc.userName) { mutableStateOf(acc.userName) }
     var passcode by remember { mutableStateOf("") }
     var busyMsg by remember { mutableStateOf<String?>(null) }
