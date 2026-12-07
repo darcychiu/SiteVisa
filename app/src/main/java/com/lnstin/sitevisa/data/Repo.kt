@@ -740,7 +740,7 @@ object Repo {
             .sortedWith(
                 compareBy<ProcessRecord>(
                     { if (it.direction == "上行") 0 else 1 },
-                    { (Chainage.parseMeters(it.startChainage) ?: Chainage.parseMeters(it.endChainage))?.toDouble() ?: Double.MAX_VALUE },
+                    { (Chainage.parse(it.startChainage) ?: Chainage.parse(it.endChainage))?.toDouble() ?: Double.MAX_VALUE },
                     { it.createdAt },
                 ),
             )
