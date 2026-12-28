@@ -856,25 +856,30 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
 
 @Composable
 fun SectionDialog(projectId: String, visaType: String, initial: Section?, onDismiss: () -> Unit) {
-    var direction by remember { mutableStateOf(initial?.direction ?: Dict.directions[0]) }
+    var direction by remember { mutableStateOf(initial?.direction ?: "") }
     var start by remember { mutableStateOf(initial?.startKm ?: "") }
     var end by remember { mutableStateOf(initial?.endKm ?: "") }
     var remark by remember { mutableStateOf(initial?.remark ?: "") }
-    val valid = start.toDoubleOrNull() != null && end.toDoubleOrNull() != null
+    val startOk = start.isBlank() || start.toDoubleOrNull() != null
+    val endOk = end.isBlank() || end.toDoubleOrNull() != null
+    val hasAny = direction.isNotBlank() || start.isNotBlank() || end.isNotBlank() || remark.isNotBlank()
+    val valid = startOk && endOk && hasAny
+    val previewTitle = Section(direction = direction, startKm = start, endKm = end, remark = remark).title
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial == null) "新建段落" else "编辑段落") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("线路方向", style = MaterialTheme.typography.labelLarge)
-                DirectionSelector(direction) { direction = it }
+                Text("线路方向（可选）", style = MaterialTheme.typography.labelLarge)
+                DirectionSelector(direction, allowEmpty = true) { direction = it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = start,
                         onValueChange = { start = it.trim() },
-                        label = { Text("起点 K") },
+                        label = { Text("起点 K（可选）") },
                         placeholder = { Text("14") },
+                        isError = !startOk,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
@@ -883,15 +888,16 @@ fun SectionDialog(projectId: String, visaType: String, initial: Section?, onDism
                     OutlinedTextField(
                         value = end,
                         onValueChange = { end = it.trim() },
-                        label = { Text("终点 K") },
+                        label = { Text("终点 K（可选）") },
                         placeholder = { Text("16") },
+                        isError = !endOk,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                     )
                 }
                 Text(
-                    "段落名称：${direction}K${start}~K${end}",
+                    "段落名称：$previewTitle",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )

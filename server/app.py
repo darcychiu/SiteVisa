@@ -859,7 +859,11 @@ async def export_docx(request: Request, user: dict[str, Any] = Depends(current_u
         disease_specs,
     )
 
-    sec_name = f"{sec_row['direction']}K{sec_row['start_km']}~K{sec_row['end_km']}"
+    s_dir = (sec_row["direction"] or "").strip()
+    s_km = (sec_row["start_km"] or "").strip()
+    e_km = (sec_row["end_km"] or "").strip()
+    km_part = f"K{s_km}~K{e_km}" if (s_km and e_km) else (f"K{s_km}" if s_km else (f"K{e_km}" if e_km else ""))
+    sec_name = f"{s_dir}{km_part}" or (sec_row["remark"] or "").strip() or "未命名段落"
     suffix = groups[0][0] if len(groups) == 1 else "病害汇总"
     stamp = time.strftime("%Y%m%d_%H%M")
     fname = f"{sec_name}_{suffix}_现场签证_{stamp}.docx"

@@ -236,7 +236,11 @@ def build_docx(
     sec.left_margin = Cm(2.0)
     sec.right_margin = Cm(2.0)
 
-    sec_title = f"{section.get('direction', '')}K{section.get('startKm', '')}~K{section.get('endKm', '')}"
+    s_dir = str(section.get("direction", "") or "").strip()
+    s_km = str(section.get("startKm", "") or "").strip()
+    e_km = str(section.get("endKm", "") or "").strip()
+    km_part = f"K{s_km}~K{e_km}" if (s_km and e_km) else (f"K{s_km}" if s_km else (f"K{e_km}" if e_km else ""))
+    sec_title = f"{s_dir}{km_part}" or str(section.get("remark", "") or "").strip() or "未命名段落"
     sec_remark = str(section.get("remark", "") or "").strip()
     sec_full = sec_title + (f"（{sec_remark}）" if sec_remark else "")
 

@@ -302,6 +302,12 @@ function processTypesList() {
 function processPhotoTypes() {
   return state.dicts.processPhotoTypes?.length ? state.dicts.processPhotoTypes : DEFAULT_PROCESS_PHOTO_TYPES;
 }
+function fmtSectionTitle(s) {
+  const dir = (s?.direction || "").trim();
+  const sk = (s?.startKm || "").trim(), ek = (s?.endKm || "").trim();
+  const km = (sk && ek) ? `K${sk}~K${ek}` : (sk ? `K${sk}` : (ek ? `K${ek}` : ""));
+  return `${dir}${km}` || (s?.remark || "").trim() || "未命名段落";
+}
 function fmtProcessLoc(r) {
   const s = (r.startChainage || "").trim();
   const e = (r.endChainage || "").trim();
@@ -506,7 +512,7 @@ function renderAll() {
   }
 
   $("secList").innerHTML = sections.length ? sections.map(s => {
-    const title = `${s.direction}K${s.startKm}~K${s.endKm}`;
+    const title = fmtSectionTitle(s);
     const cnt = recCountsBySec.get(s.id) || 0;
     const active = s.id === state.selectedSectionId ? "active" : "";
     const delBtn = canDelete(s.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="event.stopPropagation();deleteSection('${esc(s.id)}')">删</button>` : "";
@@ -533,7 +539,7 @@ function renderAll() {
     return;
   }
 
-  const secTitle = `${curSec.direction}K${curSec.startKm}~K${curSec.endKm}`;
+  const secTitle = fmtSectionTitle(curSec);
   $("mainTitle").textContent = `${secTitle} · ${state.selectedVisaType}`;
   const allSecRecs = [...state.records.values()].filter(r => !r.deletedAt && r.sectionId === curSec.id && r.visaType === state.selectedVisaType);
   $("mainMeta").textContent = `${curProj.name} · 共 ${allSecRecs.length} 条记录`;
@@ -648,13 +654,18 @@ $("addSecBtn").onclick = () => {
 };
 window.openSectionModal = id => {
   const s = id ? state.sections.get(id) : null;
+  const dirVal = s ? (s.direction || "") : "";
   openModal(`<h3>${s ? "编辑段落" : "新建段落"}</h3>
-    <div class="field"><label>线路方向</label>
-      <select id="mSecDir"><option ${s?.direction==="上行"?"selected":""}>上行</option><option ${s?.direction==="下行"?"selected":""}>下行</option></select>
+    <div class="field"><label>线路方向（可选）</label>
+      <select id="mSecDir">
+        <option value="" ${dirVal===""?"selected":""}>不限（可选）</option>
+        <option value="上行" ${dirVal==="上行"?"selected":""}>上行</option>
+        <option value="下行" ${dirVal==="下行"?"selected":""}>下行</option>
+      </select>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="field"><label>起点 K</label><input id="mSecStart" value="${esc(s?.startKm||"")}" placeholder="14" /></div>
-      <div class="field"><label>终点 K</label><input id="mSecEnd" value="${esc(s?.endKm||"")}" placeholder="16" /></div>
+      <div class="field"><label>起点 K（可选）</label><input id="mSecStart" value="${esc(s?.startKm||"")}" placeholder="14" /></div>
+      <div class="field"><label>终点 K（可选）</label><input id="mSecEnd" value="${esc(s?.endKm||"")}" placeholder="16" /></div>
     </div>
     <div class="field"><label>备注（可选）</label><input id="mSecRem" value="${esc(s?.remark||"")}" placeholder="如：铣刨加铺" /></div>
     <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button class="btn btn-primary" onclick="saveSection('${esc(id||"")}')">保存</button></div>`);
@@ -662,8 +673,8 @@ window.openSectionModal = id => {
 window.saveSection = async id => {
   const direction = $("mSecDir").value;
   const startKm = $("mSecStart").value.trim(), endKm = $("mSecEnd").value.trim();
-  if (!startKm || !endKm) return alert("请填写起点和终点 K");
   const remark = $("mSecRem").value.trim();
+  if (!direction && !startKm && !endKm && !remark) return alert("请至少填写方向、桩号或备注中的一项");
   const now = Date.now(), ex = id ? state.sections.get(id) : null;
   const sid = id || uuid();
   await pushPayload({ sections: [{
@@ -675,7 +686,7 @@ window.saveSection = async id => {
   closeModal();
 };
 window.deleteSection = async id => {
-  const s = state.sections.get(id); if (!s || !confirm(`确定删除段落「${s.direction}K${s.startKm}~K${s.endKm}」？`)) return;
+  const s = state.sections.get(id); if (!s || !confirm(`确定删除段落「${fmtSectionTitle(s)}」？`)) return;
   await pushPayload({ sections: [{ ...s, updatedAt: Date.now(), deletedAt: Date.now() }] });
 };
 

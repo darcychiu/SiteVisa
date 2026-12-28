@@ -214,8 +214,11 @@ fun TextInputDialog(
 }
 
 @Composable
-fun DirectionSelector(selected: String, onSelect: (String) -> Unit) {
+fun DirectionSelector(selected: String, allowEmpty: Boolean = false, onSelect: (String) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (allowEmpty) {
+            FilterChip(selected = selected.isEmpty(), onClick = { onSelect("") }, label = { Text("不限") })
+        }
         Dict.directions.forEach { d ->
             FilterChip(selected = selected == d, onClick = { onSelect(d) }, label = { Text(d) })
         }

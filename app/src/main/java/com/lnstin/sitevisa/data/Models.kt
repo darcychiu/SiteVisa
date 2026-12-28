@@ -30,7 +30,23 @@ data class Section(
     val deletedAt: Long? = null,
     val dirty: Boolean = false,
 ) {
-    val title: String get() = "${direction}K${startKm}~K${endKm}"
+    val title: String
+        get() {
+            val s = startKm.trim()
+            val e = endKm.trim()
+            val km = when {
+                s.isNotEmpty() && e.isNotEmpty() -> "K${s}~K${e}"
+                s.isNotEmpty() -> "K$s"
+                e.isNotEmpty() -> "K$e"
+                else -> ""
+            }
+            val combined = "${direction.trim()}$km"
+            return when {
+                combined.isNotEmpty() -> combined
+                remark.trim().isNotEmpty() -> remark.trim()
+                else -> "未命名段落"
+            }
+        }
 }
 
 data class Photo(
