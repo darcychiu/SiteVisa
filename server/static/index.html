@@ -162,7 +162,10 @@
       <div id="procSidebarBlock" class="hidden" style="flex:1;display:flex;flex-direction:column;min-height:0">
         <div class="side-head" style="margin-bottom:8px">
           <span>施工工序</span>
-          <button id="addProcTypeBtn" class="btn btn-outline btn-sm">+ 自定义</button>
+          <div style="display:flex;gap:4px">
+            <button id="manageProcPhTypeBtn" class="btn btn-outline btn-sm">照片类型</button>
+            <button id="manageProcBtn" class="btn btn-outline btn-sm">管理工序</button>
+          </div>
         </div>
         <div id="procList" class="sec-list"></div>
       </div>
@@ -815,6 +818,9 @@ $("exportBtn").onclick = () => {
           return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" class="expProcChk" value="${esc(p)}" ${!state.selectedProcess || state.selectedProcess===p ? "checked" : ""} /> <span style="flex:1">${esc(p)}</span> <span style="color:var(--muted);font-size:12px">${cnt} 条</span></label>`;
         }).join("")}
       </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);cursor:pointer;font-size:13px">
+        <input type="checkbox" id="expHideEmptyCols" /> 仅导出已有照片列（隐藏空白列）
+      </label>
       <div class="modal-foot"><button class="btn btn-outline" onclick="closeModal()">取消</button><button id="doExpBtn" class="btn btn-primary" onclick="doExportProcessWord()">生成并下载 Word</button></div>`);
     return;
   }
@@ -948,18 +954,143 @@ function renderProcessView(curProj) {
 
 window.selectProcess = p => { state.selectedProcess = p; renderAll(); };
 
-$("addProcTypeBtn").onclick = async () => {
-  const name = prompt("新增自定义工序名称：");
-  if (!name || !name.trim()) return;
-  const trimmed = name.trim();
+$("manageProcBtn").onclick = () => openManageProcessesModal();
+$("manageProcPhTypeBtn").onclick = () => openManageProcPhotoTypesModal();
+
+async function saveDictsUpdate(nextDicts) {
+  state.dicts = nextDicts;
+  await pushPayload({ configs: [{ key: "dicts", value: nextDicts, updatedAt: Date.now() }] });
+}
+
+window.openManageProcessesModal = () => {
   const list = [...processTypesList()];
-  if (!list.includes(trimmed)) {
-    list.push(trimmed);
-    const nextDicts = { ...state.dicts, processes: list };
-    await pushPayload({ configs: [{ key: "dicts", value: nextDicts, updatedAt: Date.now() }] });
+  openModal(`<h3>管理施工工序</h3>
+    <div style="display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto">
+      ${list.map((p, idx) => `
+        <div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #f1f5f9">
+          <span style="flex:1;font-size:13px">${idx + 1}. ${esc(p)}</span>
+          <button class="btn btn-outline btn-sm" ${idx===0?"disabled":""} onclick="moveProcessType(${idx},-1)">↑</button>
+          <button class="btn btn-outline btn-sm" ${idx===list.length-1?"disabled":""} onclick="moveProcessType(${idx},1)">↓</button>
+          <button class="btn btn-outline btn-sm" onclick="renameProcessType(${idx})">改</button>
+          <button class="btn btn-danger btn-sm" ${list.length<=1?"disabled":""} onclick="deleteProcessType(${idx})">删</button>
+        </div>`).join("")}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <input id="newProcInput" placeholder="输入新增工序名称" style="flex:1;padding:7px 10px;border:1px solid var(--border);border-radius:6px" />
+      <button class="btn btn-primary" onclick="addProcessTypeFromModal()">添加</button>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-outline" onclick="resetProcessTypesDefault()">恢复默认（沥青优先）</button>
+      <span style="flex:1"></span>
+      <button class="btn btn-primary" onclick="closeModal()">完成</button>
+    </div>`);
+};
+
+window.addProcessTypeFromModal = async () => {
+  const v = ($("newProcInput").value || "").trim();
+  if (!v) return;
+  const list = [...processTypesList()];
+  if (!list.includes(v)) {
+    list.push(v);
+    await saveDictsUpdate({ ...state.dicts, processes: list });
   }
-  state.selectedProcess = trimmed;
-  renderAll();
+  openManageProcessesModal();
+};
+
+window.moveProcessType = async (idx, delta) => {
+  const list = [...processTypesList()];
+  const j = idx + delta;
+  if (j < 0 || j >= list.length) return;
+  const [item] = list.splice(idx, 1);
+  list.splice(j, 0, item);
+  await saveDictsUpdate({ ...state.dicts, processes: list });
+  openManageProcessesModal();
+};
+
+window.renameProcessType = async idx => {
+  const list = [...processTypesList()];
+  const oldName = list[idx];
+  const n = prompt("重命名工序：", oldName);
+  if (!n || !n.trim() || n.trim() === oldName) return;
+  const newName = n.trim();
+  list[idx] = newName;
+  const dedup = [...new Set(list)];
+  const now = Date.now();
+  const changedRecs = [...state.processRecords.values()]
+    .filter(r => !r.deletedAt && r.processName === oldName)
+    .map(r => ({ ...r, processName: newName, updatedAt: now, updatedBy: state.userName }));
+  state.dicts = { ...state.dicts, processes: dedup };
+  await pushPayload({
+    processRecords: changedRecs,
+    configs: [{ key: "dicts", value: state.dicts, updatedAt: now }],
+  });
+  if (state.selectedProcess === oldName) state.selectedProcess = newName;
+  openManageProcessesModal();
+};
+
+window.deleteProcessType = async idx => {
+  const list = [...processTypesList()];
+  if (list.length <= 1) return alert("至少保留 1 个工序");
+  const name = list[idx];
+  if (!confirm(`确定删除工序「${name}」？已有记录不会丢失。`)) return;
+  list.splice(idx, 1);
+  await saveDictsUpdate({ ...state.dicts, processes: list });
+  if (state.selectedProcess === name) state.selectedProcess = "";
+  openManageProcessesModal();
+};
+
+window.resetProcessTypesDefault = async () => {
+  if (!confirm("确定恢复默认工序列表（沥青相关工序排前）？")) return;
+  await saveDictsUpdate({ ...state.dicts, processes: [...DEFAULT_PROCESSES] });
+  openManageProcessesModal();
+};
+
+window.openManageProcPhotoTypesModal = () => {
+  const list = [...processPhotoTypes()];
+  openModal(`<h3>管理工序照片类型</h3>
+    <div style="display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto">
+      ${list.map((t, idx) => `
+        <div style="display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #f1f5f9">
+          <span style="flex:1;font-size:13px">${idx + 1}. ${esc(t)}</span>
+          <button class="btn btn-outline btn-sm" ${idx===0?"disabled":""} onclick="moveProcPhotoType(${idx},-1)">↑</button>
+          <button class="btn btn-outline btn-sm" ${idx===list.length-1?"disabled":""} onclick="moveProcPhotoType(${idx},1)">↓</button>
+          <button class="btn btn-danger btn-sm" ${list.length<=1?"disabled":""} onclick="deleteProcPhotoType(${idx})">删</button>
+        </div>`).join("")}
+    </div>
+    <div style="display:flex;gap:8px;margin-top:12px">
+      <input id="newProcPhInput" placeholder="输入新增照片类型" style="flex:1;padding:7px 10px;border:1px solid var(--border);border-radius:6px" />
+      <button class="btn btn-primary" onclick="addProcPhotoTypeFromModal()">添加</button>
+    </div>
+    <div class="modal-foot"><button class="btn btn-primary" onclick="closeModal()">完成</button></div>`);
+};
+
+window.addProcPhotoTypeFromModal = async () => {
+  const v = ($("newProcPhInput").value || "").trim();
+  if (!v) return;
+  const list = [...processPhotoTypes()];
+  if (!list.includes(v)) {
+    list.push(v);
+    await saveDictsUpdate({ ...state.dicts, processPhotoTypes: list });
+  }
+  openManageProcPhotoTypesModal();
+};
+
+window.moveProcPhotoType = async (idx, delta) => {
+  const list = [...processPhotoTypes()];
+  const j = idx + delta;
+  if (j < 0 || j >= list.length) return;
+  const [item] = list.splice(idx, 1);
+  list.splice(j, 0, item);
+  await saveDictsUpdate({ ...state.dicts, processPhotoTypes: list });
+  openManageProcPhotoTypesModal();
+};
+
+window.deleteProcPhotoType = async idx => {
+  const list = [...processPhotoTypes()];
+  if (list.length <= 1) return alert("至少保留 1 种照片类型");
+  list.splice(idx, 1);
+  await saveDictsUpdate({ ...state.dicts, processPhotoTypes: list });
+  openManageProcPhotoTypesModal();
 };
 
 const _origNewRecClick = $("newRecBtn").onclick;
@@ -1043,11 +1174,12 @@ window.deleteProcessRecord = async id => {
 window.doExportProcessWord = async () => {
   const processes = [...document.querySelectorAll(".expProcChk:checked")].map(el => el.value);
   if (!processes.length) return alert("请至少勾选一项");
+  const hideEmptyPhotoCols = Boolean($("expHideEmptyCols")?.checked);
   const btn = $("doExpBtn"); btn.disabled = true; btn.textContent = "生成中…";
   try {
     const resp = await api("/api/export/process_docx", {
       method: "POST",
-      json: { projectId: state.selectedProjectId, processes },
+      json: { projectId: state.selectedProjectId, processes, hideEmptyPhotoCols },
     });
     const blob = await resp.blob();
     const cd = resp.headers.get("Content-Disposition") || "";

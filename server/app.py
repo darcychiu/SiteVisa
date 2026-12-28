@@ -251,12 +251,12 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="SiteVisa Server", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="SiteVisa Server", version="2.0.4", lifespan=lifespan)
 
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "2.0.0"}
+    return {"ok": True, "version": "2.0.4"}
 
 
 @app.post("/api/auth/login")
@@ -876,6 +876,7 @@ async def export_process_docx(request: Request, user: dict[str, Any] = Depends(c
     body = await request.json()
     project_id = str(body.get("projectId", "")).strip()
     procs_req = body.get("processes")
+    hide_empty = bool(body.get("hideEmptyPhotoCols", False))
 
     c = _conn()
     try:
@@ -938,6 +939,7 @@ async def export_process_docx(request: Request, user: dict[str, Any] = Depends(c
         groups,
         PHOTO_DIR,
         known_photo_types,
+        hide_empty,
     )
 
     suffix = groups[0][0] if len(groups) == 1 else "工序汇总"

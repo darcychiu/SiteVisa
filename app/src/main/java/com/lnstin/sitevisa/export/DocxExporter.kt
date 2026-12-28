@@ -81,6 +81,7 @@ object DocxExporter {
         ctx: Context,
         project: Project,
         groups: List<Pair<String, List<ProcessRecord>>>,
+        hideEmptyPhotoCols: Boolean = false,
     ): ExportResult {
         val nonEmpty = groups.filter { it.second.isNotEmpty() }
         require(nonEmpty.isNotEmpty()) { "没有可导出的工序记录" }
@@ -94,7 +95,7 @@ object DocxExporter {
         val dir = File(ctx.cacheDir, "export").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, name)
-        DocxBuilder(file, Repo.processPhotoTypes()).buildProcess(project, nonEmpty)
+        DocxBuilder(file, Repo.processPhotoTypes()).buildProcess(project, nonEmpty, hideEmptyPhotoCols)
         val loc = saveToDownloads(ctx, file, name)
         return ExportResult(file, loc, nonEmpty.sumOf { it.second.size })
     }
@@ -202,6 +203,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
     fun buildProcess(
         project: Project,
         groups: List<Pair<String, List<ProcessRecord>>>,
+        hideEmptyPhotoCols: Boolean = false,
     ) {
         ZipOutputStream(FileOutputStream(file)).use { z ->
             zip = z
@@ -223,7 +225,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 body.append(para(run("一、工序记录汇总表", bold = true, size = 24), before = 240, after = 120, keepNext = true))
                 appendProcessSummaryTable(body, recs)
                 body.append(para(run("二、照片明细", bold = true, size = 24), before = 240, after = 120, keepNext = true))
-                appendProcessDetails(body, procName, recs)
+                appendProcessDetails(body, procName, recs, hideEmptyPhotoCols)
             } else {
                 val totalCount = groups.sumOf { it.second.size }
                 body.append(para(run("现场工序照片记录", bold = true, size = 36), align = "center", after = 120))
@@ -271,7 +273,7 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                         )
                     )
                     appendProcessSummaryTable(body, recs)
-                    appendProcessDetails(body, procName, recs)
+                    appendProcessDetails(body, procName, recs, hideEmptyPhotoCols)
                 }
             }
 
@@ -334,7 +336,12 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
         body.append(table(sumW, sb.toString()))
     }
 
-    private fun appendProcessDetails(body: StringBuilder, procName: String, records: List<ProcessRecord>) {
+    private fun appendProcessDetails(
+        body: StringBuilder,
+        procName: String,
+        records: List<ProcessRecord>,
+        hideEmptyPhotoCols: Boolean = false,
+    ) {
         val colW = listOf(3212, 3213, 3213)
         val coreTypes = listOf("施工前", "施工中", "施工后")
         records.forEachIndexed { i, r ->
@@ -348,7 +355,18 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
             )
             val photos = r.photos.filter { it.deletedAt == null }.sortedBy { it.takenAt }
             val present = photos.map { it.type }.distinct()
-            val cols = (coreTypes + knownPhotoTypes.filter { it in present } + present).distinct()
+            val cols = if (hideEmptyPhotoCols) {
+                (knownPhotoTypes.filter { it in present } + present).distinct()
+            } else {
+                (coreTypes + knownPhotoTypes.filter { it in present } + present).distinct()
+            }
+            if (cols.isEmpty()) {
+                body.append(para(run("（暂无照片）", size = 18, color = "999999"), before = 40, after = 60))
+                if (r.remark.isNotBlank()) {
+                    body.append(para(run("备注：${r.remark}", size = 18), before = 60, after = 60))
+                }
+                return@forEachIndexed
+            }
             val rowsXml = StringBuilder()
             cols.chunked(3).forEach { chunk ->
                 rowsXml.append(row((0 until 3).joinToString("") { j ->

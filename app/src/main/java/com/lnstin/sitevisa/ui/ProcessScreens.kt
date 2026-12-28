@@ -3,6 +3,7 @@
 package com.lnstin.sitevisa.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -266,11 +267,12 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
         val checked = remember(present) {
             mutableStateMapOf<String, Boolean>().apply { present.forEach { put(it, true) } }
         }
+        var hideEmptyCols by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { if (!exporting) showMultiExport = false },
             title = { Text("勾选要导出的工序") },
             text = {
-                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                     present.forEach { p ->
                         val cnt = allRecs.count { it.processName == p }
                         Row(
@@ -281,6 +283,14 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
                             Text(p, Modifier.weight(1f))
                             Text("$cnt 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable { hideEmptyCols = !hideEmptyCols }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = hideEmptyCols, onCheckedChange = { hideEmptyCols = it })
+                        Text("仅导出已有照片列（隐藏空白列）", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
@@ -294,7 +304,14 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
                         exporting = true
                         scope.launch {
                             runCatching {
-                                withContext(Dispatchers.IO) { DocxExporter.exportProcessMulti(ctx, project, groups) }
+                                withContext(Dispatchers.IO) {
+                                    groups.forEach { (_, recs) ->
+                                        recs.forEach { r ->
+                                            r.photos.filter { it.deletedAt == null }.forEach { SyncManager.ensurePhotoFile(it) }
+                                        }
+                                    }
+                                    DocxExporter.exportProcessMulti(ctx, project, groups, hideEmptyCols)
+                                }
                             }.onSuccess { res ->
                                 exporting = false
                                 showMultiExport = false
@@ -306,7 +323,7 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
                         }
                     },
                 ) {
-                    Text(if (exporting) "生成中…" else "生成 Word")
+                    Text(if (exporting) "同步照片并生成…" else "生成 Word")
                 }
             },
             dismissButton = {
@@ -343,6 +360,21 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val records = Repo.processRecords(projectId, processName)
+    var dirFilter by remember { mutableStateOf("全部") }
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredRecords = remember(records, dirFilter, searchQuery) {
+        val q = searchQuery.trim()
+        records.filter { r ->
+            (dirFilter == "全部" || r.direction == dirFilter) &&
+                (q.isEmpty() ||
+                    r.startChainage.contains(q, ignoreCase = true) ||
+                    r.endChainage.contains(q, ignoreCase = true) ||
+                    fmtProcLocation(r).contains(q, ignoreCase = true) ||
+                    r.workDate.contains(q, ignoreCase = true) ||
+                    r.remark.contains(q, ignoreCase = true) ||
+                    r.createdBy.contains(q, ignoreCase = true))
+        }
+    }
     var deleting by remember { mutableStateOf<ProcessRecord?>(null) }
     var exporting by remember { mutableStateOf(false) }
     var exportResult by remember { mutableStateOf<ExportResult?>(null) }
@@ -362,6 +394,9 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
                                     scope.launch {
                                         runCatching {
                                             withContext(Dispatchers.IO) {
+                                                records.forEach { r ->
+                                                    r.photos.filter { it.deletedAt == null }.forEach { SyncManager.ensurePhotoFile(it) }
+                                                }
                                                 DocxExporter.exportProcessMulti(ctx, project, listOf(processName to records))
                                             }
                                         }.onSuccess { res ->
@@ -391,17 +426,52 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
             )
         },
     ) { pad ->
-        if (records.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(pad)) {
-                EmptyHint("暂无「$processName」记录\n点击右下角「现场记录」录入桩号与工序照片")
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            if (records.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("搜索桩号、日期、备注或创建人") },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, "清除")
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("全部", "上行", "下行").forEach { d ->
+                            val cnt = if (d == "全部") records.size else records.count { it.direction == d }
+                            FilterChip(
+                                selected = dirFilter == d,
+                                onClick = { dirFilter = d },
+                                label = { Text("$d ($cnt)") },
+                            )
+                        }
+                    }
+                }
             }
-        } else {
-            LazyColumn(
-                Modifier.fillMaxSize().padding(pad),
-                contentPadding = procListPadding,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                itemsIndexed(records, key = { _, r -> r.id }) { idx, r ->
+            if (filteredRecords.isEmpty()) {
+                Box(Modifier.fillMaxSize()) {
+                    EmptyHint(
+                        if (records.isEmpty()) "暂无「$processName」记录\n点击右下角「现场记录」录入桩号与工序照片"
+                        else "没有匹配的工序记录，请调整筛选条件",
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = procListPadding,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(filteredRecords, key = { _, r -> r.id }) { idx, r ->
                     val photos = r.photos.filter { it.deletedAt == null }.sortedBy { it.takenAt }
                     val canDel = SyncManager.canDelete(r.createdBy)
                     Card(
@@ -478,6 +548,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
                 }
             }
         }
+    }
     }
 
     deleting?.let { r ->
@@ -557,12 +628,17 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
             }
         }
     }
-    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            val uri = Repo.beginCapture(recordId, pendingPickType)
+
+    fun launchCamera(type: String) {
+        val uri = Repo.beginCapture(recordId, type)
+        try {
             cameraLauncher.launch(uri)
-        } else {
-            Toast.makeText(ctx, "需要相机权限才能拍照", Toast.LENGTH_SHORT).show()
+        } catch (_: ActivityNotFoundException) {
+            Repo.finishCapture(false)
+            Toast.makeText(ctx, "未找到相机应用", Toast.LENGTH_SHORT).show()
+        } catch (e: SecurityException) {
+            Repo.finishCapture(false)
+            Toast.makeText(ctx, "无法调用系统相机：${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -764,7 +840,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                 Button(onClick = {
                     pendingPickType = chosenType
                     showAddPhoto = false
-                    camPermLauncher.launch(Manifest.permission.CAMERA)
+                    launchCamera(chosenType)
                 }) { Text("拍照") }
             },
             dismissButton = {

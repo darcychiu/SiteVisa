@@ -474,6 +474,7 @@ def build_process_docx(
     groups: list[tuple[str, list[dict[str, Any]]]],
     photo_dir: str,
     known_photo_types: list[str],
+    hide_empty_photo_cols: bool = False,
 ) -> bytes:
     doc = Document()
     sec = doc.sections[0]
@@ -523,9 +524,20 @@ def build_process_docx(
             _add_para(doc, title, size_pt=10.5, bold=True, before_pt=10, after_pt=4, keep_next=True)
             photos = r.get("photos") or []
             present = list(dict.fromkeys(ph.get("type", "") for ph in photos if ph.get("type")))
-            cols_ordered = list(dict.fromkeys(
-                core_types + [t for t in known_photo_types if t in present] + present
-            ))
+            if hide_empty_photo_cols:
+                cols_ordered = list(dict.fromkeys(
+                    [t for t in known_photo_types if t in present] + present
+                ))
+            else:
+                cols_ordered = list(dict.fromkeys(
+                    core_types + [t for t in known_photo_types if t in present] + present
+                ))
+            if not cols_ordered:
+                _add_para(doc, "（暂无照片）", size_pt=9, before_pt=2, after_pt=4, color="999999")
+                rem = str(r.get("remark", "") or "").strip()
+                if rem:
+                    _add_para(doc, f"备注：{rem}", size_pt=9, before_pt=2, after_pt=3)
+                continue
             chunks = [cols_ordered[k:k + 3] for k in range(0, len(cols_ordered), 3)]
             t = doc.add_table(rows=len(chunks) * 2, cols=3)
             _table_borders(t)

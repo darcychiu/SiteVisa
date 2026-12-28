@@ -607,6 +607,9 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                 } catch (e: ActivityNotFoundException) {
                     Repo.finishCapture(false)
                     Toast.makeText(ctx, "未找到相机应用", Toast.LENGTH_SHORT).show()
+                } catch (e: SecurityException) {
+                    Repo.finishCapture(false)
+                    Toast.makeText(ctx, "无法调用系统相机：${e.message}", Toast.LENGTH_SHORT).show()
                 }
             },
             onGallery = { type ->
