@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 16
-val patchNum = (runNum - 16).coerceAtLeast(0)
+val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 17
+val patchNum = (runNum - 17).coerceAtLeast(0)
 
 android {
     namespace = "com.lnstin.sitevisa"
