@@ -7,6 +7,9 @@ fun newId(): String = UUID.randomUUID().toString()
 data class Project(
     val id: String = newId(),
     val name: String = "",
+    val typesConfigured: Boolean = false,
+    val selectedDiseases: Map<String, List<String>>? = null,
+    val selectedProcesses: List<String>? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val createdBy: String = "",
     val updatedAt: Long = createdAt,

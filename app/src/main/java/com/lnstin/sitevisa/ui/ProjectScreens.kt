@@ -8,8 +8,11 @@ import android.location.LocationManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,15 +23,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -36,23 +42,29 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +73,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -69,7 +83,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.lnstin.sitevisa.data.Dict
+import com.lnstin.sitevisa.data.Photo
+import com.lnstin.sitevisa.data.ProcessRecord
 import com.lnstin.sitevisa.data.Project
 import com.lnstin.sitevisa.data.Record
 import com.lnstin.sitevisa.data.Repo
@@ -88,6 +105,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -137,9 +155,14 @@ fun ProjectsScreen(nav: Nav) {
     Scaffold(
         topBar = {
             AppBar(
-                "筑迹",
-                "请选择项目 · v$currentVer",
+                "筑迹 · 项目管理",
+                "点击项目进入工作台 · v$currentVer",
+                onBack = if (nav.canGoBack) ({ nav.back() }) else null,
                 actions = {
+                    TextButton(
+                        onClick = { nav.go(Screen.TemplateLibrary()) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) { Text("模板库") }
                     TextButton(
                         onClick = { nav.go(Screen.SyncSettings) },
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
@@ -198,10 +221,11 @@ fun ProjectsScreen(nav: Nav) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(projects, key = { it.id }) { p ->
+                        val procCnt = Repo.processRecords(p.id).size
                         ItemCard(
                             title = p.name,
-                            subtitle = "段落 ${Repo.sectionsOf(p.id).size} 个 · 记录 ${Repo.countRecordsInProject(p.id)} 条",
-                            onClick = { nav.go(Screen.VisaTypes(p.id)) },
+                            subtitle = "段落/部位 ${Repo.sectionsOf(p.id).size} 个 · 签证 ${Repo.countRecordsInProject(p.id)} 条 · 工序 $procCnt 条",
+                            onClick = { nav.openWorkspace(p.id) },
                             onEdit = { editing = p },
                             onDelete = if (SyncManager.canDelete(p.createdBy)) { { deleting = p } } else null,
                         )
@@ -212,7 +236,16 @@ fun ProjectsScreen(nav: Nav) {
     }
 
     if (adding) {
-        TextInputDialog("新建项目", "项目名称", "", onConfirm = { Repo.addProject(it) }, onDismiss = { adding = false })
+        TextInputDialog(
+            "新建工程项目",
+            "项目名称",
+            "",
+            onConfirm = { name ->
+                val p = Repo.addProject(name, typesConfigured = true)
+                nav.go(Screen.ProjectTypePicker(p.id, initialTab = 0, isNewProject = true))
+            },
+            onDismiss = { adding = false },
+        )
     }
     editing?.let { p ->
         TextInputDialog("编辑项目", "项目名称", p.name, onConfirm = { Repo.renameProject(p.id, it) }, onDismiss = { editing = null })
@@ -378,109 +411,567 @@ private fun UpdateDialog(currentVersion: String, info: ReleaseInfo, onDismiss: (
     )
 }
 
-// ======================= 签证类型（项目之后、段落之前） =======================
+// ======================= 项目工作台（三 Tab：现场签证 | 工序留痕 | 今日/最近） =======================
+private data class RecentEntry(
+    val id: String,
+    val isProcess: Boolean,
+    val tag: String,
+    val location: String,
+    val detail: String,
+    val createdBy: String,
+    val updatedAt: Long,
+    val pendingSync: Boolean,
+    val photos: List<Photo>,
+)
+
 @Composable
-fun VisaTypesScreen(nav: Nav, projectId: String) {
+fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
     val project = Repo.project(projectId)
     if (project == null) {
-        LaunchedEffect(Unit) { nav.back() }
+        LaunchedEffect(projectId) {
+            val fallback = Repo.defaultOpenProjectId()
+            if (fallback != null && fallback != projectId) nav.openWorkspace(fallback)
+            else nav.resetToProjects()
+        }
         return
     }
+    LaunchedEffect(projectId) { Repo.setLastProjectId(projectId) }
+
     val ctx = LocalContext.current
-    val dictTypes = Repo.visaTypes()
-    val itemsList = Repo.visaTypesForProject(projectId)
-    var adding by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val currentVer = remember { AppUpdater.currentVersion(ctx) }
+
+    var tab by remember(projectId) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var showProjectSwitcher by remember { mutableStateOf(false) }
+    var addingProject by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
+
+    var showProcExport by remember { mutableStateOf(false) }
+    var exportingProc by remember { mutableStateOf(false) }
+    var procExportResult by remember { mutableStateOf<ExportResult?>(null) }
+
+    var recentRange by remember { mutableStateOf("今日") }
+
+    LaunchedEffect(Unit) {
+        if (!AppUpdater.autoCheckedThisSession) {
+            AppUpdater.autoCheckedThisSession = true
+            val found = runCatching { withContext(Dispatchers.IO) { AppUpdater.checkLatest(ctx) } }.getOrNull()
+            if (found != null) availableRelease = found
+        }
+    }
+
+    fun manualCheckUpdate() {
+        scope.launch {
+            checkingUpdate = true
+            try {
+                val found = withContext(Dispatchers.IO) { AppUpdater.checkLatest(ctx) }
+                if (found != null) availableRelease = found
+                else Toast.makeText(ctx, "当前已是最新版本 (v$currentVer)", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "检查更新失败：${e.message ?: "请检查网络"}", Toast.LENGTH_LONG).show()
+            } finally {
+                checkingUpdate = false
+            }
+        }
+    }
+
+    val visaItems = Repo.visaTypesForProject(projectId)
+    val procItems = Repo.processesForProject(projectId)
+    val allProcRecs = Repo.processRecords(projectId)
 
     Scaffold(
         topBar = {
             AppBar(
-                "选择签证类型",
                 project.name,
-                onBack = { nav.back() },
+                "筑迹 v$currentVer · ${if (SyncManager.isLoggedIn) SyncManager.account.userName else "单机模式"}",
                 actions = {
+                    TextButton(
+                        onClick = { showProjectSwitcher = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) { Text("切换项目") }
                     TextButton(
                         onClick = { nav.go(Screen.GpsTools(projectId)) },
                         colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     ) {
                         Icon(Icons.Filled.LocationOn, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
-                        Text("GPS测量")
+                        Text("GPS")
+                    }
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("选取本项目类型（病害/工序）") },
+                                onClick = {
+                                    showMenu = false
+                                    nav.go(Screen.ProjectTypePicker(projectId, tab.coerceIn(0, 1)))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("全局模板库管理") },
+                                onClick = {
+                                    showMenu = false
+                                    nav.go(Screen.TemplateLibrary(tab.coerceIn(0, 1)))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (SyncManager.isLoggedIn) "团队云同步（已登录）" else "登录团队云同步") },
+                                onClick = {
+                                    showMenu = false
+                                    nav.go(Screen.SyncSettings)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("项目管理（新建/改名/删除）") },
+                                onClick = {
+                                    showMenu = false
+                                    nav.go(Screen.Projects)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("检查应用更新") },
+                                onClick = {
+                                    showMenu = false
+                                    manualCheckUpdate()
+                                },
+                            )
+                        }
                     }
                 },
             )
         },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { adding = true },
-                icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("新建签证类型") },
-            )
-        },
     ) { pad ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(pad),
-            contentPadding = listPadding,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item(key = "__process_entry__") {
-                val procRecCount = Repo.processRecords(projectId).size
-                ItemCard(
-                    title = "现场工序照片记录",
-                    subtitle = "按施工工序录入起止桩号及施工前/中/后照片",
-                    badge = "$procRecCount 条",
-                    onClick = { nav.go(Screen.Processes(projectId)) },
-                )
+        Column(Modifier.fillMaxSize().padding(pad)) {
+            Surface(
+                onClick = { nav.go(Screen.SyncSettings) },
+                color = if (SyncManager.isLoggedIn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            SyncManager.statusSummary(Repo.data),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        SyncManager.lastError?.let { err ->
+                            Text("同步提示：$err", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Text("设置 >", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
             }
-            items(itemsList, key = { it }) { v ->
-                ItemCard(
-                    title = v,
-                    subtitle = "段落 ${Repo.sectionsOf(projectId, v).size} 个",
-                    badge = "${Repo.countRecordsInProject(projectId, v)} 条",
-                    onClick = { nav.go(Screen.Sections(projectId, v)) },
-                    onEdit = { editing = v },
-                    onDelete = if (v in dictTypes) {
-                        {
-                            if (dictTypes.size <= 1) {
-                                Toast.makeText(ctx, "至少保留 1 个签证类型", Toast.LENGTH_SHORT).show()
-                            } else {
-                                deleting = v
+
+            TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("现场签证") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("工序留痕") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("今日 / 最近") })
+            }
+
+            when (tab) {
+                0 -> {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (project.typesConfigured) "本项目已选 ${visaItems.size} 类签证"
+                                else "展示默认签证类型（可按需精简）",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(onClick = { nav.go(Screen.ProjectTypePicker(projectId, 0)) }) {
+                                Text("选取病害类型")
                             }
                         }
-                    } else null,
-                )
+                        if (visaItems.isEmpty()) {
+                            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("本项目暂未选取签证与病害类型", style = MaterialTheme.typography.titleMedium)
+                                    Text("从模板库勾选本项目涉及的病害类型后，界面只展示所选项", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(onClick = { nav.go(Screen.ProjectTypePicker(projectId, 0)) }) {
+                                        Text("从模板库选取病害类型")
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                contentPadding = listPadding,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(visaItems, key = { it }) { v ->
+                                    val disCount = Repo.diseasesForProject(projectId, v).size
+                                    ItemCard(
+                                        title = v,
+                                        subtitle = "段落/部位 ${Repo.sectionsOf(projectId, v).size} 个 · 启用病害 $disCount 项",
+                                        badge = "${Repo.countRecordsInProject(projectId, v)} 条",
+                                        onClick = { nav.go(Screen.Sections(projectId, v)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                if (project.typesConfigured) "本项目已选 ${procItems.size} 项工序"
+                                else "展示默认工序（可按需精简）",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (allProcRecs.isNotEmpty()) {
+                                OutlinedButton(onClick = { showProcExport = true }) { Text("导出Word") }
+                            }
+                            OutlinedButton(onClick = { nav.go(Screen.ProjectTypePicker(projectId, 1)) }) {
+                                Text("选取工序")
+                            }
+                        }
+                        if (procItems.isEmpty()) {
+                            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text("本项目暂未选取施工工序", style = MaterialTheme.typography.titleMedium)
+                                    Text("从工序工艺模板库勾选本项目需要的工序，避免无关工序干扰", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Button(onClick = { nav.go(Screen.ProjectTypePicker(projectId, 1)) }) {
+                                        Text("从模板库选取工序工艺")
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                contentPadding = listPadding,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(procItems, key = { it }) { p ->
+                                    val recs = allProcRecs.filter { it.processName == p }
+                                    val phCount = recs.sumOf { r -> r.photos.count { it.deletedAt == null } }
+                                    ItemCard(
+                                        title = p,
+                                        subtitle = if (recs.isEmpty()) "点击录入起止桩号与工序照片" else "照片 $phCount 张",
+                                        badge = "${recs.size} 条",
+                                        onClick = { nav.go(Screen.ProcessRecords(projectId, p)) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> {
+                    val startOfToday = remember {
+                        Calendar.getInstance().apply {
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                    }
+                    val cutoff = when (recentRange) {
+                        "今日" -> startOfToday
+                        "近7天" -> startOfToday - 6L * 86_400_000L
+                        else -> 0L
+                    }
+                    val secById = Repo.data.sections
+                        .filter { it.deletedAt == null && it.projectId == projectId }
+                        .associateBy { it.id }
+                    val visaEntries = Repo.data.records
+                        .filter { it.deletedAt == null && secById.containsKey(it.sectionId) && it.updatedAt >= cutoff }
+                        .map { r ->
+                            val phs = Repo.activePhotos(r)
+                            val secTitle = secById[r.sectionId]?.title.orEmpty()
+                            val qty = if (r.quantity.isNotBlank()) "${Repo.quantityLabel(r.diseaseType)} ${r.quantity}${Repo.unitOf(r.diseaseType)}" else ""
+                            RecentEntry(
+                                id = r.id,
+                                isProcess = false,
+                                tag = "签证 · ${r.diseaseType.ifBlank { r.visaType }}",
+                                location = listOf(secTitle, "${r.direction} ${Chainage.display(r.chainage)}").filter { it.isNotBlank() }.joinToString(" · "),
+                                detail = listOf(qty, r.method, r.remark).filter { it.isNotBlank() }.joinToString(" · "),
+                                createdBy = r.createdBy,
+                                updatedAt = r.updatedAt,
+                                pendingSync = SyncManager.isLoggedIn && (r.dirty || phs.any { !it.uploaded }),
+                                photos = phs,
+                            )
+                        }
+                    val procEntries = allProcRecs
+                        .filter { it.updatedAt >= cutoff }
+                        .map { pr ->
+                            val phs = pr.photos.filter { it.deletedAt == null }.sortedBy { it.takenAt }
+                            val s = pr.startChainage.trim()
+                            val e = pr.endChainage.trim()
+                            val fs = if (s.isNotEmpty()) Chainage.display(s) else ""
+                            val fe = if (e.isNotEmpty()) Chainage.display(e) else ""
+                            val loc = when {
+                                fs.isNotEmpty() && fe.isNotEmpty() && fs != fe -> "$fs ~ $fe"
+                                fs.isNotEmpty() -> fs
+                                fe.isNotEmpty() -> fe
+                                else -> "未填桩号"
+                            }
+                            RecentEntry(
+                                id = pr.id,
+                                isProcess = true,
+                                tag = "工序 · ${pr.processName}",
+                                location = "${pr.direction} $loc",
+                                detail = listOf("施工日期 ${pr.workDate}", pr.remark).filter { it.isNotBlank() }.joinToString(" · "),
+                                createdBy = pr.createdBy,
+                                updatedAt = pr.updatedAt,
+                                pendingSync = SyncManager.isLoggedIn && (pr.dirty || phs.any { !it.uploaded }),
+                                photos = phs,
+                            )
+                        }
+                    val combined = (visaEntries + procEntries).sortedByDescending { it.updatedAt }
+                    val pendingCnt = combined.count { it.pendingSync }
+
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            listOf("今日", "近7天", "全部").forEach { r ->
+                                FilterChip(
+                                    selected = recentRange == r,
+                                    onClick = { recentRange = r },
+                                    label = { Text(r) },
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "共 ${combined.size} 条" + (if (pendingCnt > 0) " · 待传 $pendingCnt" else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (combined.isEmpty()) {
+                            Box(Modifier.fillMaxSize()) {
+                                EmptyHint("${recentRange}暂无现场签证或工序照片记录")
+                            }
+                        } else {
+                            LazyColumn(
+                                Modifier.fillMaxSize(),
+                                contentPadding = listPadding,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(combined, key = { "${it.isProcess}_${it.id}" }) { item ->
+                                    Card(
+                                        onClick = {
+                                            if (item.isProcess) nav.go(Screen.EditProcessRecord(item.id))
+                                            else nav.go(Screen.EditRecord(item.id))
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Surface(
+                                                    color = if (item.isProcess) Color(0xFFE0F2F1) else MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                ) {
+                                                    Text(
+                                                        item.tag,
+                                                        Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                                Spacer(Modifier.weight(1f))
+                                                if (item.pendingSync) {
+                                                    Text("待上传", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                                }
+                                                Text(fmtTime(item.updatedAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Text(item.location, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                            if (item.detail.isNotBlank()) {
+                                                Text(item.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Text(
+                                                listOf(
+                                                    if (item.createdBy.isNotBlank()) "${item.createdBy} 记录" else "",
+                                                    "照片 ${item.photos.size} 张",
+                                                ).filter { it.isNotBlank() }.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            if (item.photos.isNotEmpty()) {
+                                                Row(
+                                                    Modifier.horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    item.photos.forEach { ph ->
+                                                        val thumb = Repo.thumbFile(ph)
+                                                        val model: Any = if (thumb.exists()) thumb else Repo.photoFile(ph)
+                                                        Box(
+                                                            Modifier.size(56.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFFE5E7EB)),
+                                                            contentAlignment = Alignment.BottomCenter,
+                                                        ) {
+                                                            AsyncImage(model = model, contentDescription = ph.type, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                                            Text(
+                                                                ph.type,
+                                                                Modifier.fillMaxWidth().background(Color(0x99000000)).padding(vertical = 1.dp),
+                                                                color = Color.White,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    if (adding) {
+    if (showProjectSwitcher) {
+        val projects = Repo.activeProjects()
+        AlertDialog(
+            onDismissRequest = { showProjectSwitcher = false },
+            title = { Text("切换工程项目") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    projects.forEach { p ->
+                        val active = p.id == projectId
+                        Surface(
+                            onClick = {
+                                showProjectSwitcher = false
+                                if (!active) nav.openWorkspace(p.id)
+                            },
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                p.name + (if (active) "（当前）" else ""),
+                                Modifier.padding(12.dp),
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showProjectSwitcher = false
+                    addingProject = true
+                }) { Text("+ 新建项目") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showProjectSwitcher = false
+                        nav.go(Screen.Projects)
+                    }) { Text("项目管理") }
+                    TextButton(onClick = { showProjectSwitcher = false }) { Text("关闭") }
+                }
+            },
+        )
+    }
+
+    if (addingProject) {
         TextInputDialog(
-            title = "新建签证类型",
-            label = "签证类型名称",
+            title = "新建工程项目",
+            label = "项目名称",
             initial = "",
-            onConfirm = { Repo.addVisaType(it) },
-            onDismiss = { adding = false },
+            onConfirm = { name ->
+                val p = Repo.addProject(name, typesConfigured = true)
+                nav.go(Screen.ProjectTypePicker(p.id, initialTab = 0, isNewProject = true))
+            },
+            onDismiss = { addingProject = false },
         )
     }
-    editing?.let { old ->
-        TextInputDialog(
-            title = "编辑签证类型",
-            label = "签证类型名称",
-            initial = old,
-            onConfirm = { newName -> Repo.renameVisaType(old, newName) },
-            onDismiss = { editing = null },
+
+    if (showProcExport) {
+        val present = procItems.filter { p -> allProcRecs.any { it.processName == p } }
+        val checked = remember(present) {
+            mutableStateMapOf<String, Boolean>().apply { present.forEach { put(it, true) } }
+        }
+        var hideEmptyCols by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!exportingProc) showProcExport = false },
+            title = { Text("勾选要导出的工序") },
+            text = {
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    present.forEach { p ->
+                        val cnt = allProcRecs.count { it.processName == p }
+                        Row(
+                            Modifier.fillMaxWidth().clickable { checked[p] = !(checked[p] ?: false) }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = checked[p] ?: false, onCheckedChange = { checked[p] = it })
+                            Text(p, Modifier.weight(1f))
+                            Text("$cnt 条", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable { hideEmptyCols = !hideEmptyCols }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = hideEmptyCols, onCheckedChange = { hideEmptyCols = it })
+                        Text("仅导出已有照片列（隐藏空白列）", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !exportingProc && present.any { checked[it] == true },
+                    onClick = {
+                        val groups = present.filter { checked[it] == true }.map { p ->
+                            p to Repo.processRecords(projectId, p)
+                        }
+                        exportingProc = true
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    groups.forEach { (_, recs) ->
+                                        recs.forEach { r ->
+                                            r.photos.filter { it.deletedAt == null }.forEach { SyncManager.ensurePhotoFile(it) }
+                                        }
+                                    }
+                                    DocxExporter.exportProcessMulti(ctx, project, groups, hideEmptyCols)
+                                }
+                            }.onSuccess { res ->
+                                exportingProc = false
+                                showProcExport = false
+                                procExportResult = res
+                            }.onFailure { e ->
+                                exportingProc = false
+                                Toast.makeText(ctx, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                ) { Text(if (exportingProc) "同步照片并生成…" else "生成 Word") }
+            },
+            dismissButton = {
+                TextButton(enabled = !exportingProc, onClick = { showProcExport = false }) { Text("取消") }
+            },
         )
     }
-    deleting?.let { v ->
-        ConfirmDialog(
-            title = "移除签证类型",
-            text = "确定将「$v」从签证类型列表中移除？（已录入的历史记录不会丢失）",
-            confirmText = "移除",
-            onConfirm = { Repo.deleteVisaType(v) },
-            onDismiss = { deleting = null },
-        )
-    }
+
+    procExportResult?.let { ExportResultDialog(it) { procExportResult = null } }
+    if (checkingUpdate) BusyDialog("正在检查新版本…")
+    availableRelease?.let { rel -> UpdateDialog(currentVer, rel) { availableRelease = null } }
 }
 
 // ======================= 段落列表（签证类型之后） =======================
@@ -499,7 +990,7 @@ fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
     Scaffold(
         topBar = {
             AppBar(
-                "选择段落",
+                "选择段落 / 部位",
                 "$visaType · ${project.name}",
                 onBack = { nav.back() },
                 actions = {
@@ -518,12 +1009,12 @@ fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
             ExtendedFloatingActionButton(
                 onClick = { adding = true },
                 icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("新建段落") },
+                text = { Text("新建段落/部位") },
             )
         },
     ) { pad ->
         if (sections.isEmpty()) {
-            Column(Modifier.padding(pad)) { EmptyHint("暂无段落\n点击右下角「新建段落」，例如：上行 K14 ~ K16") }
+            Column(Modifier.padding(pad)) { EmptyHint("暂无段落或施工部位\n点击右下角新建（如：1#大桥左幅、收费广场 或 上行 K14~K16）") }
         } else {
             LazyColumn(
                 Modifier.fillMaxSize().padding(pad),
@@ -531,11 +1022,14 @@ fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(sections, key = { it.id }) { s ->
+                    val subParts = buildList {
+                        add("记录 ${Repo.countRecords(s.id, visaType)} 条")
+                        if (s.remark.isNotBlank() && s.remark.trim() != s.title) add(s.remark)
+                    }
                     ItemCard(
                         title = s.title,
-                        subtitle = listOf("记录 ${Repo.countRecords(s.id, visaType)} 条", s.remark)
-                            .filter { it.isNotBlank() }.joinToString(" · "),
-                        onClick = { nav.go(Screen.Diseases(s.id, visaType)) },
+                        subtitle = subParts.joinToString(" · "),
+                        onClick = { nav.go(Screen.SectionRecords(s.id, visaType)) },
                         onEdit = { editing = s },
                         onDelete = if (SyncManager.canDelete(s.createdBy)) { { deleting = s } } else null,
                     )
@@ -868,10 +1362,16 @@ fun SectionDialog(projectId: String, visaType: String, initial: Section?, onDism
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "新建段落" else "编辑段落") },
+        title = { Text(if (initial == null) "新建段落 / 部位" else "编辑段落 / 部位") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("线路方向（可选）", style = MaterialTheme.typography.labelLarge)
+                OutlinedTextField(
+                    value = remark,
+                    onValueChange = { remark = it },
+                    label = { Text("部位名称 / 备注（如：1#大桥左幅、收费广场）") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("线路方向（公路工程可选）", style = MaterialTheme.typography.labelLarge)
                 DirectionSelector(direction, allowEmpty = true) { direction = it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -897,15 +1397,9 @@ fun SectionDialog(projectId: String, visaType: String, initial: Section?, onDism
                     )
                 }
                 Text(
-                    "段落名称：$previewTitle",
+                    "显示名称：$previewTitle",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
-                )
-                OutlinedTextField(
-                    value = remark,
-                    onValueChange = { remark = it },
-                    label = { Text("备注（可选，如：铣刨加铺）") },
-                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
@@ -1001,7 +1495,7 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
                         title = d,
                         subtitle = "${Repo.quantityLabel(d)}（${Repo.unitOf(d)}）",
                         badge = "${Repo.countRecords(sectionId, visaType, d)} 条",
-                        onClick = { nav.go(Screen.Records(sectionId, visaType, d)) },
+                        onClick = { nav.go(Screen.SectionRecords(sectionId, visaType, d)) },
                         onEdit = { editing = d },
                         onDelete = if (d in dictDiseases) {
                             { deleting = d }
@@ -1153,7 +1647,7 @@ private fun DiseaseTypeDialog(
 }
 
 @Composable
-private fun MultiDiseaseExportDialog(
+internal fun MultiDiseaseExportDialog(
     sectionId: String,
     visaType: String,
     diseases: List<String>,

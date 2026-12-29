@@ -352,7 +352,11 @@ object SyncManager {
         val payload = mapOf(
             "projects" to dirtyProjects.map { p ->
                 mapOf(
-                    "id" to p.id, "name" to p.name, "createdAt" to p.createdAt,
+                    "id" to p.id, "name" to p.name,
+                    "typesConfigured" to p.typesConfigured,
+                    "selectedDiseases" to p.selectedDiseases,
+                    "selectedProcesses" to p.selectedProcesses,
+                    "createdAt" to p.createdAt,
                     "createdBy" to p.createdBy, "updatedAt" to p.updatedAt,
                     "updatedBy" to p.updatedBy, "deletedAt" to p.deletedAt,
                 )

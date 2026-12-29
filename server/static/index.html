@@ -116,10 +116,12 @@
     <div class="brand">筑迹</div>
     <div style="display:flex;gap:6px;margin-left:10px">
       <button id="modeVisaBtn" class="btn-top" style="background:rgba(255,255,255,.28)">现场签证</button>
-      <button id="modeProcBtn" class="btn-top">工序照片</button>
+      <button id="modeProcBtn" class="btn-top">工序留痕</button>
+      <button id="modeRecentBtn" class="btn-top">今日/最近</button>
     </div>
     <span id="wsBadge" class="pill">连接中…</span>
     <div class="spacer"></div>
+    <button id="tmplLibBtn" class="btn-top">模板库</button>
     <span id="userBadge" class="pill"></span>
     <span id="roleBadge" class="pill hidden">管理员</span>
     <button id="refreshBtn" class="btn-top">立即同步</button>
@@ -133,6 +135,7 @@
           <span>工程项目</span>
           <div style="display:flex;gap:4px">
             <button id="addProjBtn" class="btn btn-outline btn-sm">+ 新建</button>
+            <button id="pickProjTypesBtn" class="btn btn-outline btn-sm">选类型</button>
             <button id="editProjBtn" class="btn btn-outline btn-sm">改名</button>
             <button id="delProjBtn" class="btn btn-danger btn-sm">删</button>
           </div>
@@ -152,8 +155,8 @@
 
         <div style="flex:1;display:flex;flex-direction:column;min-height:0">
           <div class="side-head" style="margin-bottom:8px">
-            <span>施工段落</span>
-            <button id="addSecBtn" class="btn btn-outline btn-sm">+ 新建段落</button>
+            <span>段落 / 部位</span>
+            <button id="addSecBtn" class="btn btn-outline btn-sm">+ 新建段落/部位</button>
           </div>
           <div id="secList" class="sec-list"></div>
         </div>
@@ -339,6 +342,51 @@ function methodsForDisease(d) {
   return state.dicts.methodsByDisease?.[d] || DEFAULT_METHODS[d] || ["铣刨加铺", "挖补", "灌缝", "修补"];
 }
 
+function visaTypesForProject(proj) {
+  const allVts = visaTypesList();
+  if (!proj) return allVts;
+  const secs = [...state.sections.values()].filter(s => !s.deletedAt && s.projectId === proj.id);
+  const secIds = new Set(secs.map(s => s.id));
+  const fromData = [
+    ...secs.map(s => s.visaType).filter(Boolean),
+    ...[...state.records.values()].filter(r => !r.deletedAt && secIds.has(r.sectionId)).map(r => r.visaType).filter(Boolean),
+  ];
+  if (proj.typesConfigured) {
+    const sel = proj.selectedDiseases || {};
+    const ordered = allVts.filter(v => (sel[v] || []).length > 0);
+    const extra = Object.keys(sel).filter(v => (sel[v] || []).length > 0);
+    return [...new Set([...ordered, ...extra, ...fromData])];
+  }
+  return [...new Set([...allVts, ...fromData])];
+}
+
+function diseasesForProject(proj, vt) {
+  const tmpl = diseasesForVisa(vt);
+  if (!proj) return tmpl;
+  const secIds = new Set([...state.sections.values()].filter(s => !s.deletedAt && s.projectId === proj.id).map(s => s.id));
+  const fromData = [...state.records.values()]
+    .filter(r => !r.deletedAt && secIds.has(r.sectionId) && r.visaType === vt && r.diseaseType)
+    .map(r => r.diseaseType);
+  if (proj.typesConfigured) {
+    const picked = (proj.selectedDiseases && proj.selectedDiseases[vt]) || [];
+    return [...new Set([...tmpl.filter(d => picked.includes(d)), ...picked, ...fromData])];
+  }
+  return [...new Set([...tmpl, ...fromData])];
+}
+
+function processesForProject(proj) {
+  const tmpl = processTypesList();
+  if (!proj) return tmpl;
+  const fromData = [...state.processRecords.values()]
+    .filter(r => !r.deletedAt && r.projectId === proj.id && r.processName)
+    .map(r => r.processName);
+  if (proj.typesConfigured) {
+    const picked = proj.selectedProcesses || [];
+    return [...new Set([...tmpl.filter(p => picked.includes(p)), ...picked, ...fromData])];
+  }
+  return [...new Set([...tmpl, ...fromData])];
+}
+
 function canDelete(createdBy) {
   return state.role === "admin" || !createdBy || createdBy === state.userName;
 }
@@ -465,10 +513,17 @@ $("logoutBtn").onclick = () => logout();
 $("refreshBtn").onclick = () => pullSync(false).catch(e => alert(e.message));
 $("modeVisaBtn").onclick = () => { state.mode = "visa"; localStorage.setItem("sv_mode", "visa"); renderAll(); };
 $("modeProcBtn").onclick = () => { state.mode = "process"; localStorage.setItem("sv_mode", "process"); renderAll(); };
+$("modeRecentBtn").onclick = () => { state.mode = "recent"; localStorage.setItem("sv_mode", "recent"); renderAll(); };
+$("tmplLibBtn").onclick = () => openTemplateLibraryModal();
+$("pickProjTypesBtn").onclick = () => {
+  if (!state.selectedProjectId) return alert("请先新建工程项目");
+  openProjectTypePickerModal(state.selectedProjectId);
+};
 
 function renderAll() {
   $("modeVisaBtn").style.background = state.mode === "visa" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
   $("modeProcBtn").style.background = state.mode === "process" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
+  $("modeRecentBtn").style.background = state.mode === "recent" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
   $("visaSidebarBlock").classList.toggle("hidden", state.mode !== "visa");
   $("procSidebarBlock").classList.toggle("hidden", state.mode !== "process");
   const projects = [...state.projects.values()].filter(p => !p.deletedAt).sort((a,b) => a.createdAt - b.createdAt);
@@ -482,15 +537,33 @@ function renderAll() {
   $("projSelect").value = state.selectedProjectId;
   const curProj = state.projects.get(state.selectedProjectId);
   $("editProjBtn").disabled = !curProj;
+  $("pickProjTypesBtn").disabled = !curProj;
   $("delProjBtn").disabled = !curProj || !canDelete(curProj.createdBy);
 
   if (state.mode === "process") {
     renderProcessView(curProj);
     return;
   }
+  if (state.mode === "recent") {
+    renderRecentView(curProj);
+    return;
+  }
 
-  const visas = visaTypesList();
-  if (!visas.includes(state.selectedVisaType)) state.selectedVisaType = visas[0] || DEFAULT_VISA_TYPES[0];
+  const visas = visaTypesForProject(curProj);
+  if (!visas.length) {
+    $("visaSelect").innerHTML = `<option value="">（未选取签证类型）</option>`;
+    $("secList").innerHTML = `<div style="color:var(--muted);font-size:13px;padding:12px 0">请先为本项目选取病害类型</div>`;
+    $("mainTitle").textContent = curProj ? "本项目暂未选取签证与病害类型" : "请先新建工程项目";
+    $("mainMeta").textContent = "按需从模板库选取，避免无关类型干扰";
+    $("newRecBtn").classList.add("hidden");
+    $("exportBtn").classList.add("hidden");
+    $("diseaseChips").classList.add("hidden");
+    $("recList").innerHTML = curProj
+      ? `<div class="empty">点击左侧「选类型」或下方按钮从模板库勾选本项目涉及的病害类型。<div style="margin-top:14px"><button class="btn btn-primary" onclick="openProjectTypePickerModal('${esc(curProj.id)}')">从模板库选取病害与工序</button></div></div>`
+      : `<div class="empty">请先新建工程项目。</div>`;
+    return;
+  }
+  if (!visas.includes(state.selectedVisaType)) state.selectedVisaType = visas[0];
   localStorage.setItem("sv_visa", state.selectedVisaType);
   $("visaSelect").innerHTML = visas.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
   $("visaSelect").value = state.selectedVisaType;
@@ -546,7 +619,7 @@ function renderAll() {
   $("newRecBtn").classList.remove("hidden");
   $("exportBtn").classList.toggle("hidden", allSecRecs.length === 0);
 
-  const dList = diseasesForVisa(state.selectedVisaType);
+  const dList = diseasesForProject(curProj, state.selectedVisaType);
   if (state.selectedDisease && !dList.includes(state.selectedDisease)) state.selectedDisease = "";
   $("diseaseChips").classList.remove("hidden");
   const countByDis = new Map();
@@ -637,9 +710,13 @@ window.saveProj = async id => {
   const now = Date.now();
   const ex = id ? state.projects.get(id) : null;
   const newId = id || uuid();
-  await pushPayload({ projects: [{ id: newId, name, createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now }] });
+  const payloadProj = ex
+    ? { ...ex, name, updatedAt: now }
+    : { id: newId, name, typesConfigured: true, selectedDiseases: {}, selectedProcesses: [], createdAt: now, createdBy: state.userName, updatedAt: now };
+  await pushPayload({ projects: [payloadProj] });
   state.selectedProjectId = newId;
   closeModal();
+  if (!ex) openProjectTypePickerModal(newId);
 };
 $("delProjBtn").onclick = async () => {
   const p = state.projects.get(state.selectedProjectId);
@@ -695,7 +772,9 @@ $("newRecBtn").onclick = () => openRecordModal();
 window.openRecordModal = id => {
   const r = id ? state.records.get(id) : null;
   const sec = state.sections.get(state.selectedSectionId);
-  const dList = diseasesForVisa(state.selectedVisaType);
+  const curProj = state.projects.get(state.selectedProjectId);
+  const dList = [...new Set([...diseasesForProject(curProj, state.selectedVisaType), ...(r?.diseaseType ? [r.diseaseType] : [])])];
+  if (!dList.length) return openProjectTypePickerModal(state.selectedProjectId);
   const curDis = r?.diseaseType || state.selectedDisease || dList[0] || "路面裂缝";
   const curDir = r?.direction || sec?.direction || "上行";
   const pTypes = photoTypes();
@@ -879,13 +958,13 @@ function renderProcessView(curProj) {
     : [];
   const countsByProc = new Map();
   for (const r of allRecs) countsByProc.set(r.processName, (countsByProc.get(r.processName) || 0) + 1);
-  const procs = [...new Set([...processTypesList(), ...countsByProc.keys()])];
+  const procs = processesForProject(curProj);
   if (state.selectedProcess && !procs.includes(state.selectedProcess)) state.selectedProcess = "";
   localStorage.setItem("sv_proc", state.selectedProcess);
 
-  $("procList").innerHTML =
+  $("procList").innerHTML = procs.length ? (
     `<div class="sec-item ${state.selectedProcess === "" ? "active" : ""}" onclick="selectProcess('')">
-      <div><div class="title">全部工序</div><div class="sub">${allRecs.length} 条记录</div></div>
+      <div><div class="title">全部已选工序</div><div class="sub">${allRecs.length} 条记录</div></div>
     </div>` +
     procs.map(p => {
       const cnt = countsByProc.get(p) || 0;
@@ -893,7 +972,8 @@ function renderProcessView(curProj) {
       return `<div class="sec-item ${act}" onclick="selectProcess('${esc(p)}')">
         <div><div class="title">${esc(p)}</div><div class="sub">${cnt} 条</div></div>
       </div>`;
-    }).join("");
+    }).join("")
+  ) : `<div style="color:var(--muted);font-size:13px;padding:12px 0">本项目暂未选取工序</div>`;
 
   if (!curProj) {
     $("mainTitle").textContent = "请先新建工程项目";
@@ -902,6 +982,16 @@ function renderProcessView(curProj) {
     $("exportBtn").classList.add("hidden");
     $("diseaseChips").classList.add("hidden");
     $("recList").innerHTML = `<div class="empty">左侧选择或新建工程项目后即可录入工序照片并导出 Word。</div>`;
+    return;
+  }
+
+  if (!procs.length) {
+    $("mainTitle").textContent = `${curProj.name} · 暂未选取工序`;
+    $("mainMeta").textContent = "请从模板库选取本项目涉及的施工工序";
+    $("newRecBtn").classList.add("hidden");
+    $("exportBtn").classList.add("hidden");
+    $("diseaseChips").classList.add("hidden");
+    $("recList").innerHTML = `<div class="empty">本项目尚未选取施工工序。<div style="margin-top:14px"><button class="btn btn-primary" onclick="openProjectTypePickerModal('${esc(curProj.id)}')">从模板库选取工序工艺</button></div></div>`;
     return;
   }
 
@@ -1112,7 +1202,9 @@ $("newRecBtn").onclick = () => {
 
 window.openProcessRecordModal = (id = "") => {
   const ex = id ? state.processRecords.get(id) : null;
-  const procs = [...new Set([...processTypesList(), ...(ex ? [ex.processName] : [])])];
+  const curProj = state.projects.get(state.selectedProjectId);
+  const procs = [...new Set([...processesForProject(curProj), ...(ex ? [ex.processName] : [])])];
+  if (!procs.length) return openProjectTypePickerModal(state.selectedProjectId);
   const curProc = ex?.processName || state.selectedProcess || procs[0];
   const dir = ex?.direction || "上行";
   const today = new Date().toISOString().slice(0, 10);
@@ -1206,6 +1298,262 @@ window.doExportProcessWord = async () => {
     alert("导出失败：" + e.message);
     btn.disabled = false; btn.textContent = "生成并下载 Word";
   }
+};
+
+let recentFilter = "today";
+window.setRecentFilter = f => { recentFilter = f; renderAll(); };
+
+function renderRecentView(curProj) {
+  $("newRecBtn").classList.add("hidden");
+  $("exportBtn").classList.add("hidden");
+  if (!curProj) {
+    $("mainTitle").textContent = "请先新建工程项目";
+    $("mainMeta").textContent = "";
+    $("diseaseChips").classList.add("hidden");
+    $("recList").innerHTML = `<div class="empty">请先选择或新建工程项目。</div>`;
+    return;
+  }
+  const nowD = new Date();
+  const startToday = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()).getTime();
+  const cutoff = recentFilter === "today" ? startToday : (recentFilter === "7d" ? startToday - 6 * 86400000 : 0);
+
+  const secById = new Map();
+  for (const s of state.sections.values()) {
+    if (!s.deletedAt && s.projectId === curProj.id) secById.set(s.id, s);
+  }
+  const photosByRec = new Map();
+  for (const ph of state.photos.values()) {
+    if (!ph.deletedAt) {
+      if (!photosByRec.has(ph.recordId)) photosByRec.set(ph.recordId, []);
+      photosByRec.get(ph.recordId).push(ph);
+    }
+  }
+
+  const items = [];
+  for (const r of state.records.values()) {
+    if (!r.deletedAt && secById.has(r.sectionId) && (r.updatedAt || r.createdAt) >= cutoff) {
+      const sec = secById.get(r.sectionId);
+      const qtyStr = r.quantity ? `${labelOf(r.diseaseType)} ${r.quantity}${unitOf(r.diseaseType)}` : "";
+      items.push({
+        id: r.id, isProc: false, sectionId: r.sectionId, visaType: r.visaType,
+        tag: `签证 · ${r.diseaseType || r.visaType}`,
+        loc: `${fmtSectionTitle(sec)} · ${r.direction} ${fmtChainage(r.chainage)}`,
+        sub: [qtyStr, r.method, r.remark].filter(Boolean).join(" · "),
+        createdBy: r.createdBy, updatedAt: r.updatedAt || r.createdAt,
+        phs: (photosByRec.get(r.id) || []).sort((a,b) => a.takenAt - b.takenAt),
+      });
+    }
+  }
+  for (const pr of state.processRecords.values()) {
+    if (!pr.deletedAt && pr.projectId === curProj.id && (pr.updatedAt || pr.createdAt) >= cutoff) {
+      items.push({
+        id: pr.id, isProc: true,
+        tag: `工序 · ${pr.processName}`,
+        loc: `${pr.direction} ${fmtProcessLoc(pr)}`,
+        sub: [`施工日期 ${pr.workDate || ""}`, pr.remark].filter(Boolean).join(" · "),
+        createdBy: pr.createdBy, updatedAt: pr.updatedAt || pr.createdAt,
+        phs: (photosByRec.get(pr.id) || []).sort((a,b) => a.takenAt - b.takenAt),
+      });
+    }
+  }
+  items.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  $("mainTitle").textContent = `${curProj.name} · 最近动态`;
+  $("mainMeta").textContent = `共 ${items.length} 条记录（包含签证与工序留痕）`;
+  $("diseaseChips").classList.remove("hidden");
+  $("diseaseChips").innerHTML = [
+    ["today", "今日"], ["7d", "近 7 天"], ["all", "全部"]
+  ].map(([k, lbl]) => `<button class="chip ${recentFilter===k?"active":""}" onclick="setRecentFilter('${k}')">${lbl}</button>`).join("");
+
+  $("recList").innerHTML = items.length ? items.map((it, idx) => {
+    const thumbs = it.phs.map(ph => {
+      const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
+      const imgTag = ph.hasFile ? `<img src="${url}" loading="lazy" alt="${esc(ph.type)}" />` : `<div style="height:78px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#999">上传中</div>`;
+      return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(ph.type)}</div></div>`;
+    }).join("");
+    const editCall = it.isProc
+      ? `openProcessRecordModal('${esc(it.id)}')`
+      : `jumpAndEditRecord('${esc(it.sectionId)}','${esc(it.visaType)}','${esc(it.id)}')`;
+    return `<div class="rec-card">
+      <div class="rec-top">
+        <div class="idx-badge">${idx + 1}</div>
+        <div class="rec-main">
+          <div class="rec-title"><span style="font-size:12px;background:#e8f0fe;color:#1565c0;padding:2px 6px;border-radius:4px;margin-right:6px">${esc(it.tag)}</span>${esc(it.loc)}</div>
+          <div class="rec-sub">${esc(it.sub || "无备注")}</div>
+          <div class="rec-attr">${esc(it.createdBy ? it.createdBy + " 记录 · " : "")}${esc(fmtTime(it.updatedAt))}</div>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="${editCall}">编辑</button>
+      </div>
+      ${it.phs.length ? `<div class="photo-strip">${thumbs}</div>` : ""}
+    </div>`;
+  }).join("") : `<div class="empty">当前时间范围内暂无现场记录。</div>`;
+}
+
+window.jumpAndEditRecord = (secId, vt, recId) => {
+  state.selectedVisaType = vt;
+  state.selectedSectionId = secId;
+  openRecordModal(recId);
+};
+
+window.openProjectTypePickerModal = projId => {
+  const proj = state.projects.get(projId);
+  if (!proj) return;
+  const vts = visaTypesList();
+  const procs = processTypesList();
+  const selDis = proj.selectedDiseases || {};
+  const selProcs = new Set(proj.selectedProcesses || []);
+
+  openModal(`<h3>选取项目类型 · ${esc(proj.name)}</h3>
+    <p style="font-size:12px;color:var(--muted);margin:-4px 0 10px">手动勾选本项目涉及的病害与工序，未勾选的类型不会在项目内展示（可随时调整）。</p>
+    <div style="max-height:420px;overflow-y:auto;padding-right:4px">
+      <div style="font-weight:700;margin-bottom:6px">一、病害类型模板</div>
+      ${vts.map((vt, vIdx) => {
+        const ds = diseasesForVisa(vt);
+        const curSet = new Set(selDis[vt] || []);
+        return `<div style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+            <strong style="font-size:13px">${esc(vt)}</strong>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-outline btn-sm" onclick="toggleVtGroup(${vIdx},true)">全选</button>
+              <button class="btn btn-outline btn-sm" onclick="toggleVtGroup(${vIdx},false)">清空</button>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            ${ds.map(d => `<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;background:#f8fafc;padding:3px 8px;border-radius:4px;border:1px solid #e2e8f0">
+              <input type="checkbox" class="ptpDisChk ptpVt_${vIdx}" data-vt="${esc(vt)}" value="${esc(d)}" ${curSet.has(d)?"checked":""} /> ${esc(d)}
+            </label>`).join("")}
+          </div>
+        </div>`;
+      }).join("")}
+      <div style="display:flex;align-items:center;justify-content:space-between;margin:12px 0 6px">
+        <strong style="font-size:14px">二、工序工艺模板</strong>
+        <div style="display:flex;gap:6px">
+          <button class="btn btn-outline btn-sm" onclick="toggleProcGroup('asphalt')">选沥青工序</button>
+          <button class="btn btn-outline btn-sm" onclick="toggleProcGroup('all')">全选</button>
+          <button class="btn btn-outline btn-sm" onclick="toggleProcGroup('none')">清空</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;border:1px solid var(--border);border-radius:8px;padding:10px">
+        ${procs.map(p => `<label style="font-size:12px;display:inline-flex;align-items:center;gap:4px;cursor:pointer;background:#f8fafc;padding:3px 8px;border-radius:4px;border:1px solid #e2e8f0">
+          <input type="checkbox" class="ptpProcChk" value="${esc(p)}" ${selProcs.has(p)?"checked":""} /> ${esc(p)}
+        </label>`).join("")}
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-outline" onclick="openTemplateLibraryModal()">管理全局模板库</button>
+      <span style="flex:1"></span>
+      <button class="btn btn-outline" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveProjectTypePicker('${esc(proj.id)}')">保存项目类型</button>
+    </div>`);
+};
+
+window.toggleVtGroup = (vIdx, val) => {
+  document.querySelectorAll(`.ptpVt_${vIdx}`).forEach(el => { el.checked = val; });
+};
+
+window.toggleProcGroup = mode => {
+  const kw = ["沥青", "铣刨", "透层", "粘层", "封层", "微表处", "灌缝", "防水粘结"];
+  document.querySelectorAll(".ptpProcChk").forEach(el => {
+    if (mode === "all") el.checked = true;
+    else if (mode === "none") el.checked = false;
+    else if (mode === "asphalt") { if (kw.some(k => el.value.includes(k))) el.checked = true; }
+  });
+};
+
+window.saveProjectTypePicker = async projId => {
+  const proj = state.projects.get(projId);
+  if (!proj) return;
+  const selectedDiseases = {};
+  document.querySelectorAll(".ptpDisChk:checked").forEach(el => {
+    const vt = el.getAttribute("data-vt");
+    if (!selectedDiseases[vt]) selectedDiseases[vt] = [];
+    selectedDiseases[vt].push(el.value);
+  });
+  const selectedProcesses = [...document.querySelectorAll(".ptpProcChk:checked")].map(el => el.value);
+  await pushPayload({
+    projects: [{
+      ...proj,
+      typesConfigured: true,
+      selectedDiseases,
+      selectedProcesses,
+      updatedAt: Date.now(),
+    }],
+  });
+  closeModal();
+};
+
+window.openTemplateLibraryModal = (selVt = "") => {
+  const vts = visaTypesList();
+  const vt = (selVt && vts.includes(selVt)) ? selVt : vts[0];
+  const ds = diseasesForVisa(vt);
+  openModal(`<h3>全局模板库管理</h3>
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+      <button class="btn btn-primary btn-sm">病害与工艺模板</button>
+      <button class="btn btn-outline btn-sm" onclick="openManageProcessesModal()">工序工艺模板</button>
+      <button class="btn btn-outline btn-sm" onclick="openManageProcPhotoTypesModal()">工序照片类型</button>
+    </div>
+    <div class="field">
+      <label>签证大类</label>
+      <div style="display:flex;gap:6px">
+        <select id="tmplVtSel" onchange="openTemplateLibraryModal(this.value)" style="flex:1">${vts.map(v => `<option ${v===vt?"selected":""}>${esc(v)}</option>`).join("")}</select>
+        <button class="btn btn-outline btn-sm" onclick="addVisaCatTemplate()">+ 新增大类</button>
+      </div>
+    </div>
+    <div style="max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:6px 10px">
+      ${ds.map((d, idx) => `<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid #f1f5f9;font-size:13px">
+        <span style="flex:1"><strong>${idx + 1}. ${esc(d)}</strong> <span style="color:var(--muted)">(${esc(unitOf(d))})</span></span>
+        <button class="btn btn-outline btn-sm" onclick="editDiseaseMethodsTemplate('${esc(d)}','${esc(vt)}')">处置工艺</button>
+        <button class="btn btn-danger btn-sm" onclick="delDiseaseTemplate('${esc(vt)}',${idx})">删</button>
+      </div>`).join("") || `<div style="color:var(--muted);padding:12px 0;font-size:13px">暂无病害模板</div>`}
+    </div>
+    <div style="display:flex;gap:6px;margin-top:10px">
+      <input id="newTmplDisName" placeholder="病害名称" style="flex:2;padding:6px 8px;border:1px solid var(--border);border-radius:6px" />
+      <input id="newTmplDisUnit" placeholder="单位(如㎡)" value="㎡" style="width:80px;padding:6px 8px;border:1px solid var(--border);border-radius:6px" />
+      <button class="btn btn-primary" onclick="addDiseaseTemplate('${esc(vt)}')">新增模板</button>
+    </div>
+    <div class="modal-foot"><button class="btn btn-primary" onclick="closeModal()">完成</button></div>`);
+};
+
+window.addVisaCatTemplate = async () => {
+  const n = prompt("输入新增签证大类名称：");
+  if (!n || !n.trim()) return;
+  const v = n.trim();
+  const list = [...visaTypesList()];
+  if (!list.includes(v)) {
+    list.push(v);
+    await saveDictsUpdate({ ...state.dicts, visaTypes: list });
+  }
+  openTemplateLibraryModal(v);
+};
+
+window.addDiseaseTemplate = async vt => {
+  const name = ($("newTmplDisName").value || "").trim();
+  const unit = ($("newTmplDisUnit").value || "㎡").trim() || "㎡";
+  if (!name) return;
+  const cur = [...diseasesForVisa(vt)];
+  if (!cur.includes(name)) cur.push(name);
+  const dbv = { ...(state.dicts.diseasesByVisaType || {}), [vt]: cur };
+  const specs = { ...(state.dicts.diseaseSpecs || {}), [name]: { label: "工程量", unit } };
+  await saveDictsUpdate({ ...state.dicts, diseasesByVisaType: dbv, diseaseSpecs: specs });
+  openTemplateLibraryModal(vt);
+};
+
+window.delDiseaseTemplate = async (vt, idx) => {
+  const cur = [...diseasesForVisa(vt)];
+  cur.splice(idx, 1);
+  const dbv = { ...(state.dicts.diseasesByVisaType || {}), [vt]: cur };
+  await saveDictsUpdate({ ...state.dicts, diseasesByVisaType: dbv });
+  openTemplateLibraryModal(vt);
+};
+
+window.editDiseaseMethodsTemplate = async (disease, backVt) => {
+  const cur = methodsForDisease(disease);
+  const input = prompt(`编辑「${disease}」的处置工艺模板（多项用逗号分隔）：`, cur.join("，"));
+  if (input === null) return;
+  const next = input.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  const mbd = { ...(state.dicts.methodsByDisease || {}), [disease]: next };
+  await saveDictsUpdate({ ...state.dicts, methodsByDisease: mbd });
+  openTemplateLibraryModal(backVt);
 };
 
 if (state.token) showApp();

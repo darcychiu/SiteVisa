@@ -77,6 +77,7 @@ def _init_db():
                 CREATE TABLE IF NOT EXISTS projects (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
+                    config_json TEXT NOT NULL DEFAULT '{}',
                     created_at INTEGER NOT NULL,
                     created_by TEXT NOT NULL DEFAULT '',
                     updated_at INTEGER NOT NULL,
@@ -154,6 +155,9 @@ def _init_db():
                 INSERT OR IGNORE INTO meta (key, val) VALUES ('seq', '0');
                 """
             )
+            p_cols = {r["name"] for r in c.execute("PRAGMA table_info(projects)").fetchall()}
+            if "config_json" not in p_cols:
+                c.execute("ALTER TABLE projects ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'")
             c.commit()
         finally:
             c.close()
@@ -251,12 +255,12 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="SiteVisa Server", version="2.0.4", lifespan=lifespan)
+app = FastAPI(title="ZhuJi Server", version="2.1.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "2.0.4"}
+    return {"ok": True, "version": "2.1.0"}
 
 
 @app.post("/api/auth/login")
@@ -299,9 +303,17 @@ def _can_delete(created_by: str, user: dict[str, Any]) -> bool:
 
 
 def _row_to_project(r: sqlite3.Row) -> dict[str, Any]:
+    raw_cfg = r["config_json"] if "config_json" in r.keys() and r["config_json"] else "{}"
+    try:
+        cfg = json.loads(raw_cfg) if isinstance(raw_cfg, str) else {}
+    except Exception:
+        cfg = {}
     return {
         "id": r["id"],
         "name": r["name"],
+        "typesConfigured": bool(cfg.get("typesConfigured", False)),
+        "selectedDiseases": cfg.get("selectedDiseases"),
+        "selectedProcesses": cfg.get("selectedProcesses"),
         "createdAt": r["created_at"],
         "createdBy": r["created_by"],
         "updatedAt": r["updated_at"],
@@ -438,13 +450,28 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                     continue
                 if ex is None or upd_at >= ex["updated_at"]:
                     created_by = (ex["created_by"] if ex and ex["created_by"] else str(p.get("createdBy") or user["name"]))
+                    ex_cfg: dict[str, Any] = {}
+                    if ex is not None and "config_json" in ex.keys() and ex["config_json"]:
+                        try:
+                            ex_cfg = json.loads(ex["config_json"])
+                        except Exception:
+                            ex_cfg = {}
+                    new_cfg = dict(ex_cfg)
+                    if "typesConfigured" in p:
+                        new_cfg["typesConfigured"] = bool(p.get("typesConfigured"))
+                    if "selectedDiseases" in p:
+                        new_cfg["selectedDiseases"] = p.get("selectedDiseases")
+                    if "selectedProcesses" in p:
+                        new_cfg["selectedProcesses"] = p.get("selectedProcesses")
+                    cfg_json_str = json.dumps(new_cfg, ensure_ascii=False)
                     seq = _next_seq(c)
                     c.execute(
                         """
-                        INSERT INTO projects (id, name, created_at, created_by, updated_at, updated_by, deleted_at, seq)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO projects (id, name, config_json, created_at, created_by, updated_at, updated_by, deleted_at, seq)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             name=excluded.name,
+                            config_json=excluded.config_json,
                             created_by=excluded.created_by,
                             updated_at=excluded.updated_at,
                             updated_by=excluded.updated_by,
@@ -454,6 +481,7 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                         (
                             pid,
                             str(p.get("name", "")),
+                            cfg_json_str,
                             int(p.get("createdAt") or (ex["created_at"] if ex else now_ms)),
                             created_by,
                             upd_at,

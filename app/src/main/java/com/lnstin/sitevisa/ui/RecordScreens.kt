@@ -49,6 +49,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -101,9 +102,9 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 
-// ======================= 记录列表 + 生成 Word =======================
+// ======================= 段落/部位记录页（顶部病害芯片筛选 + 连续采集 + 导出 Word） =======================
 @Composable
-fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String) {
+fun SectionRecordsScreen(nav: Nav, sectionId: String, visaType: String, initialDisease: String = "") {
     val section = Repo.section(sectionId)
     val project = section?.let { Repo.project(it.projectId) }
     if (section == null || project == null) {
@@ -112,15 +113,42 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
     }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val records = Repo.recordsOf(sectionId, visaType, disease)
+    val diseases = Repo.diseasesForSection(sectionId, visaType)
+    val allRecs = Repo.recordsOfSection(sectionId, visaType)
+
+    var selectedDisease by rememberSaveable(sectionId, visaType) { mutableStateOf(initialDisease) }
+    var lastUsedDisease by rememberSaveable(sectionId, visaType) {
+        mutableStateOf(initialDisease.ifBlank { diseases.firstOrNull().orEmpty() })
+    }
+    if (selectedDisease.isNotBlank() && selectedDisease !in diseases) {
+        selectedDisease = ""
+    }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredRecords = remember(allRecs, selectedDisease, searchQuery) {
+        val q = searchQuery.trim()
+        allRecs.filter { r ->
+            (selectedDisease.isBlank() || r.diseaseType == selectedDisease) &&
+                (q.isEmpty() ||
+                    r.chainage.contains(q, ignoreCase = true) ||
+                    Chainage.display(r.chainage).contains(q, ignoreCase = true) ||
+                    r.diseaseType.contains(q, ignoreCase = true) ||
+                    r.method.contains(q, ignoreCase = true) ||
+                    r.remark.contains(q, ignoreCase = true) ||
+                    r.createdBy.contains(q, ignoreCase = true))
+        }
+    }
+
+    var showMultiExport by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var exportResult by remember { mutableStateOf<ExportResult?>(null) }
     var deleting by remember { mutableStateOf<Record?>(null) }
 
-    fun doExport() {
-        val valid = records.filter { Chainage.parse(it.chainage) != null || Repo.activePhotos(it).isNotEmpty() }
+    fun doSingleExport(dis: String) {
+        val valid = Repo.recordsOf(sectionId, visaType, dis)
+            .filter { Chainage.parse(it.chainage) != null || Repo.activePhotos(it).isNotEmpty() }
         if (valid.isEmpty()) {
-            Toast.makeText(ctx, "没有可导出的记录", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "当前病害下没有可导出的有效记录", Toast.LENGTH_SHORT).show()
             return
         }
         scope.launch {
@@ -130,7 +158,7 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
                     valid.forEach { r ->
                         Repo.activePhotos(r).forEach { SyncManager.ensurePhotoFile(it) }
                     }
-                    DocxExporter.export(ctx, project, section, visaType, disease, valid)
+                    DocxExporter.export(ctx, project, section, visaType, dis, valid)
                 }
             } catch (e: Exception) {
                 Toast.makeText(ctx, "生成失败：${e.message}", Toast.LENGTH_LONG).show()
@@ -142,60 +170,169 @@ fun RecordsScreen(nav: Nav, sectionId: String, visaType: String, disease: String
 
     Scaffold(
         topBar = {
-            AppBar(disease, "${section.title} · $visaType", onBack = { nav.back() }, actions = {
-                TextButton(
-                    onClick = { doExport() },
-                    enabled = records.isNotEmpty() && !exporting,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = Color.White,
-                        disabledContentColor = Color.White.copy(alpha = 0.5f),
-                    ),
-                ) { Text("生成Word") }
-            })
+            AppBar(
+                section.title,
+                "$visaType · ${project.name}",
+                onBack = { nav.back() },
+                actions = {
+                    TextButton(
+                        onClick = { nav.go(Screen.ProjectTypePicker(project.id, 0)) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    ) { Text("选取病害") }
+                    if (allRecs.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                if (selectedDisease.isNotBlank()) doSingleExport(selectedDisease)
+                                else showMultiExport = true
+                            },
+                            enabled = !exporting,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        ) { Text("导出Word") }
+                    }
+                },
+            )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = {
-                    val id = Repo.createRecord(sectionId, visaType, disease, section.direction)
-                    nav.go(Screen.EditRecord(id))
+                    if (diseases.isEmpty()) {
+                        Toast.makeText(ctx, "请先从模板库选取本项目涉及的病害类型", Toast.LENGTH_SHORT).show()
+                        nav.go(Screen.ProjectTypePicker(project.id, 0))
+                    } else {
+                        val targetDis = when {
+                            selectedDisease.isNotBlank() -> selectedDisease
+                            lastUsedDisease in diseases -> lastUsedDisease
+                            else -> diseases.first()
+                        }
+                        lastUsedDisease = targetDis
+                        val initDir = section.direction.ifBlank { Dict.directions.first() }
+                        val id = Repo.createRecord(sectionId, visaType, targetDis, initDir)
+                        nav.go(Screen.EditRecord(id))
+                    }
                 },
                 icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("新建记录") },
+                text = { Text("现场记录") },
             )
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            val total = totalQuantity(records)
-            Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "共 ${records.size} 条" +
-                        (if (total != null) "　合计${Repo.quantityLabel(disease)} ${fmtNum(total)} ${Repo.unitOf(disease)}" else ""),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (records.isEmpty()) {
-                EmptyHint("暂无记录\n点击右下角「新建记录」开始录入")
+            if (diseases.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("本分类暂未选取病害类型", style = MaterialTheme.typography.titleMedium)
+                        Button(onClick = { nav.go(Screen.ProjectTypePicker(project.id, 0)) }) {
+                            Text("从模板库选取病害类型")
+                        }
+                    }
+                }
             } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(records, key = { _, r -> r.id }) { i, r ->
-                        RecordCard(i + 1, r, onClick = { nav.go(Screen.EditRecord(r.id)) }, onDelete = { deleting = r })
+                    FilterChip(
+                        selected = selectedDisease.isBlank(),
+                        onClick = { selectedDisease = "" },
+                        label = { Text("全部 (${allRecs.size})") },
+                    )
+                    diseases.forEach { d ->
+                        val cnt = allRecs.count { it.diseaseType == d }
+                        FilterChip(
+                            selected = selectedDisease == d,
+                            onClick = {
+                                selectedDisease = d
+                                lastUsedDisease = d
+                            },
+                            label = { Text("$d ($cnt)") },
+                        )
+                    }
+                }
+
+                if (allRecs.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("搜索桩号、病害、处置工艺或创建人") },
+                        singleLine = true,
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) { Icon(Icons.Filled.Close, "清除") }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    )
+                }
+
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                    val summaryText = if (selectedDisease.isNotBlank()) {
+                        val sub = allRecs.filter { it.diseaseType == selectedDisease }
+                        val total = totalQuantity(sub)
+                        "「$selectedDisease」共 ${sub.size} 条" +
+                            (if (total != null) "　合计${Repo.quantityLabel(selectedDisease)} ${fmtNum(total)} ${Repo.unitOf(selectedDisease)}" else "")
+                    } else {
+                        "全部病害共 ${allRecs.size} 条记录（支持顺桩连续录入不同病害）"
+                    }
+                    Text(
+                        summaryText,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+
+                if (filteredRecords.isEmpty()) {
+                    EmptyHint(
+                        if (allRecs.isEmpty()) "暂无现场记录\n点击右下角「现场记录」开始连续采集"
+                        else "当前筛选下暂无记录",
+                    )
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(filteredRecords, key = { _, r -> r.id }) { i, r ->
+                            RecordCard(i + 1, r, onClick = { nav.go(Screen.EditRecord(r.id)) }, onDelete = { deleting = r })
+                        }
                     }
                 }
             }
         }
     }
 
+    if (showMultiExport) {
+        MultiDiseaseExportDialog(
+            sectionId = sectionId,
+            visaType = visaType,
+            diseases = diseases,
+            onExport = { groups ->
+                showMultiExport = false
+                scope.launch {
+                    exporting = true
+                    try {
+                        exportResult = withContext(Dispatchers.IO) {
+                            groups.forEach { (_, recs) ->
+                                recs.forEach { r ->
+                                    Repo.activePhotos(r).forEach { SyncManager.ensurePhotoFile(it) }
+                                }
+                            }
+                            DocxExporter.exportMulti(ctx, project, section, visaType, groups)
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(ctx, "生成失败：${e.message}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        exporting = false
+                    }
+                }
+            },
+            onDismiss = { showMultiExport = false },
+        )
+    }
     if (exporting) BusyDialog("正在同步照片并生成 Word…")
     exportResult?.let { ExportResultDialog(it) { exportResult = null } }
     deleting?.let { r ->
         ConfirmDialog(
             "删除记录",
-            "确定删除 ${r.direction} ${Chainage.display(r.chainage)} 的记录及其照片？",
+            "确定删除 ${r.direction} ${Chainage.display(r.chainage)}（${r.diseaseType}）的记录及其照片？",
             onConfirm = { Repo.deleteRecord(r.id) },
             onDismiss = { deleting = null },
         )
@@ -220,8 +357,21 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (r.diseaseType.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(4.dp),
+                        ) {
+                            Text(
+                                r.diseaseType,
+                                Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                     Text(
-                        "${r.direction} ${Chainage.display(r.chainage)}",
+                        "${r.direction} ${Chainage.display(r.chainage)}".trim(),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -421,10 +571,38 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             }
         },
     ) { pad ->
+        val selectableDiseases = remember(record.sectionId, record.visaType, disease) {
+            (Repo.diseasesForSection(record.sectionId, record.visaType) + listOfNotNull(disease.takeIf { it.isNotBlank() })).distinct()
+        }
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("病害类型", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                section?.let { sec ->
+                    TextButton(onClick = { nav.go(Screen.ProjectTypePicker(sec.projectId, 0)) }) {
+                        Text("选取更多")
+                    }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                selectableDiseases.forEach { d ->
+                    FilterChip(
+                        selected = disease == d,
+                        onClick = {
+                            if (disease != d) {
+                                Repo.updateRecord(recordId) { it.copy(diseaseType = d) }
+                            }
+                        },
+                        label = { Text(d) },
+                    )
+                }
+            }
+
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("线路方向", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 OutlinedButton(

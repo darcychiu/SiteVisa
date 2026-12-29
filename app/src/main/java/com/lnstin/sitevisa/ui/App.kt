@@ -10,30 +10,31 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.graphics.Color
+import com.lnstin.sitevisa.data.Repo
 
 sealed class Screen {
     data object Projects : Screen()
-    data class VisaTypes(val projectId: String) : Screen()
+    data class Workspace(val projectId: String, val initialTab: Int = 0) : Screen()
     data class Sections(val projectId: String, val visaType: String) : Screen()
-    data class Diseases(val sectionId: String, val visaType: String) : Screen()
-    data class Records(val sectionId: String, val visaType: String, val disease: String) : Screen()
+    data class SectionRecords(val sectionId: String, val visaType: String, val initialDisease: String = "") : Screen()
     data class EditRecord(val recordId: String) : Screen()
-    data class Processes(val projectId: String) : Screen()
     data class ProcessRecords(val projectId: String, val processName: String) : Screen()
     data class EditProcessRecord(val recordId: String) : Screen()
+    data class ProjectTypePicker(val projectId: String, val initialTab: Int = 0, val isNewProject: Boolean = false) : Screen()
+    data class TemplateLibrary(val initialTab: Int = 0) : Screen()
     data class GpsTools(val projectId: String) : Screen()
     data object SyncSettings : Screen()
 
     fun encode(): String = when (this) {
         Projects -> "P"
-        is VisaTypes -> listOf("V", projectId).joinToString(SEP)
+        is Workspace -> listOf("W", projectId, initialTab.toString()).joinToString(SEP)
         is Sections -> listOf("S", projectId, visaType).joinToString(SEP)
-        is Diseases -> listOf("D", sectionId, visaType).joinToString(SEP)
-        is Records -> listOf("R", sectionId, visaType, disease).joinToString(SEP)
+        is SectionRecords -> listOf("SR", sectionId, visaType, initialDisease).joinToString(SEP)
         is EditRecord -> listOf("E", recordId).joinToString(SEP)
-        is Processes -> listOf("PR", projectId).joinToString(SEP)
         is ProcessRecords -> listOf("PRR", projectId, processName).joinToString(SEP)
         is EditProcessRecord -> listOf("PRE", recordId).joinToString(SEP)
+        is ProjectTypePicker -> listOf("PTP", projectId, initialTab.toString(), if (isNewProject) "1" else "0").joinToString(SEP)
+        is TemplateLibrary -> listOf("TL", initialTab.toString()).joinToString(SEP)
         is GpsTools -> listOf("G", projectId).joinToString(SEP)
         SyncSettings -> "Y"
     }
@@ -45,14 +46,18 @@ sealed class Screen {
             val p = s.split(SEP)
             return try {
                 when (p[0]) {
-                    "V" -> VisaTypes(p[1])
+                    "W" -> Workspace(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0)
+                    "V" -> Workspace(p[1], 0)
+                    "PR" -> Workspace(p[1], 1)
                     "S" -> Sections(p[1], p.getOrElse(2) { com.lnstin.sitevisa.data.Dict.DEFAULT_VISA_TYPE })
-                    "D" -> Diseases(p[1], p[2])
-                    "R" -> Records(p[1], p[2], p[3])
+                    "SR" -> SectionRecords(p[1], p[2], p.getOrElse(3) { "" })
+                    "D" -> SectionRecords(p[1], p[2])
+                    "R" -> SectionRecords(p[1], p[2], p.getOrElse(3) { "" })
                     "E" -> EditRecord(p[1])
-                    "PR" -> Processes(p[1])
                     "PRR" -> ProcessRecords(p[1], p[2])
                     "PRE" -> EditProcessRecord(p[1])
+                    "PTP" -> ProjectTypePicker(p[1], p.getOrNull(2)?.toIntOrNull() ?: 0, p.getOrNull(3) == "1")
+                    "TL" -> TemplateLibrary(p.getOrNull(1)?.toIntOrNull() ?: 0)
                     "G" -> GpsTools(p[1])
                     "Y" -> SyncSettings
                     else -> Projects
@@ -65,6 +70,8 @@ sealed class Screen {
 }
 
 class Nav(private val stack: SnapshotStateList<Screen>) {
+    val canGoBack: Boolean get() = stack.size > 1
+
     fun go(s: Screen) {
         stack.add(s)
     }
@@ -75,6 +82,17 @@ class Nav(private val stack: SnapshotStateList<Screen>) {
 
     fun replace(s: Screen) {
         stack[stack.lastIndex] = s
+    }
+
+    fun openWorkspace(projectId: String, tab: Int = 0) {
+        Repo.setLastProjectId(projectId)
+        stack.clear()
+        stack.add(Screen.Workspace(projectId, tab))
+    }
+
+    fun resetToProjects() {
+        stack.clear()
+        stack.add(Screen.Projects)
     }
 }
 
@@ -97,20 +115,27 @@ fun AppTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun App() {
-    val stack = rememberSaveable(saver = StackSaver) { mutableStateListOf<Screen>(Screen.Projects) }
+    val stack = rememberSaveable(saver = StackSaver) {
+        val defaultProjId = Repo.defaultOpenProjectId()
+        if (defaultProjId != null) {
+            mutableStateListOf<Screen>(Screen.Workspace(defaultProjId))
+        } else {
+            mutableStateListOf<Screen>(Screen.Projects)
+        }
+    }
     val nav = remember(stack) { Nav(stack) }
     BackHandler(enabled = stack.size > 1) { nav.back() }
 
     when (val s = stack.last()) {
         Screen.Projects -> ProjectsScreen(nav)
-        is Screen.VisaTypes -> VisaTypesScreen(nav, s.projectId)
+        is Screen.Workspace -> ProjectWorkspaceScreen(nav, s.projectId, s.initialTab)
         is Screen.Sections -> SectionsScreen(nav, s.projectId, s.visaType)
-        is Screen.Diseases -> DiseasesScreen(nav, s.sectionId, s.visaType)
-        is Screen.Records -> RecordsScreen(nav, s.sectionId, s.visaType, s.disease)
+        is Screen.SectionRecords -> SectionRecordsScreen(nav, s.sectionId, s.visaType, s.initialDisease)
         is Screen.EditRecord -> EditRecordScreen(nav, s.recordId)
-        is Screen.Processes -> ProcessesScreen(nav, s.projectId)
         is Screen.ProcessRecords -> ProcessRecordsScreen(nav, s.projectId, s.processName)
         is Screen.EditProcessRecord -> EditProcessRecordScreen(nav, s.recordId)
+        is Screen.ProjectTypePicker -> ProjectTypePickerScreen(nav, s.projectId, s.initialTab, s.isNewProject)
+        is Screen.TemplateLibrary -> TemplateLibraryScreen(nav, s.initialTab)
         is Screen.GpsTools -> GpsToolsScreen(nav, s.projectId)
         Screen.SyncSettings -> SyncSettingsScreen(nav)
     }

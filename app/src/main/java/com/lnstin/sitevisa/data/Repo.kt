@@ -192,20 +192,61 @@ object Repo {
 
     fun project(id: String): Project? = data.projects.find { it.id == id && it.deletedAt == null }
 
-    fun addProject(name: String) {
+    fun lastProjectId(): String? = prefs.getString("last_project_id", null)
+
+    fun setLastProjectId(id: String?) {
+        prefs.edit().putString("last_project_id", id.orEmpty()).apply()
+    }
+
+    fun defaultOpenProjectId(): String? {
+        val saved = lastProjectId()
+        if (!saved.isNullOrBlank() && project(saved) != null) return saved
+        return activeProjects().lastOrNull()?.id
+    }
+
+    fun addProject(name: String, typesConfigured: Boolean = true): Project {
         val now = System.currentTimeMillis()
         val u = SyncManager.currentUserName()
-        update {
-            it.copy(
-                projects = it.projects + Project(
-                    name = name.trim(),
-                    createdAt = now,
-                    createdBy = u,
-                    updatedAt = now,
-                    updatedBy = u,
-                    dirty = true,
-                )
-            )
+        val p = Project(
+            name = name.trim(),
+            typesConfigured = typesConfigured,
+            selectedDiseases = if (typesConfigured) emptyMap() else null,
+            selectedProcesses = if (typesConfigured) emptyList() else null,
+            createdAt = now,
+            createdBy = u,
+            updatedAt = now,
+            updatedBy = u,
+            dirty = true,
+        )
+        update { it.copy(projects = it.projects + p) }
+        setLastProjectId(p.id)
+        return p
+    }
+
+    fun updateProjectTypes(
+        projectId: String,
+        selectedDiseases: Map<String, List<String>>,
+        selectedProcesses: List<String>,
+    ) {
+        val now = System.currentTimeMillis()
+        val u = SyncManager.currentUserName()
+        val cleanedDis = selectedDiseases
+            .mapValues { (_, list) -> list.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
+            .filterValues { it.isNotEmpty() }
+        val cleanedProc = selectedProcesses.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        update { d ->
+            d.copy(projects = d.projects.map {
+                if (it.id == projectId) {
+                    it.copy(
+                        typesConfigured = true,
+                        selectedDiseases = cleanedDis,
+                        selectedProcesses = cleanedProc,
+                        updatedAt = now,
+                        updatedBy = u,
+                        dirty = true,
+                    )
+                } else it
+            })
         }
     }
 
@@ -329,13 +370,20 @@ object Repo {
     fun visaTypes(): List<String> = data.visaTypes.ifEmpty { Dict.defaultVisaTypes }
 
     fun visaTypesForProject(projectId: String): List<String> {
+        val proj = project(projectId)
         val secs = data.sections.filter { it.projectId == projectId && it.deletedAt == null }
         val secIds = secs.map { it.id }.toSet()
         val fromSecs = secs.map { it.visaType }.filter { it.isNotBlank() }
         val fromRecs = data.records
             .filter { it.deletedAt == null && it.sectionId in secIds }
             .map { it.visaType }.filter { it.isNotBlank() }
-        return (visaTypes() + fromSecs + fromRecs).distinct()
+        return if (proj?.typesConfigured == true) {
+            val sel = proj.selectedDiseases.orEmpty()
+            val orderedSel = visaTypes().filter { !sel[it].isNullOrEmpty() } + sel.filterValues { it.isNotEmpty() }.keys
+            (orderedSel + fromSecs + fromRecs).distinct()
+        } else {
+            (visaTypes() + fromSecs + fromRecs).distinct()
+        }
     }
 
     fun addVisaType(name: String) {
@@ -379,12 +427,42 @@ object Repo {
     fun diseasesFor(visaType: String): List<String> =
         data.diseasesByVisaType[visaType] ?: Dict.defaultDiseasesFor(visaType)
 
+    fun diseasesForProject(projectId: String, visaType: String): List<String> {
+        val proj = project(projectId)
+        val secIds = data.sections.filter { it.projectId == projectId && it.deletedAt == null }.map { it.id }.toSet()
+        val fromRecords = data.records
+            .filter { it.deletedAt == null && it.sectionId in secIds && it.visaType == visaType }
+            .map { it.diseaseType }
+            .filter { it.isNotBlank() }
+        return if (proj?.typesConfigured == true) {
+            val picked = proj.selectedDiseases?.get(visaType).orEmpty()
+            val templateOrdered = diseasesFor(visaType).filter { it in picked }
+            (templateOrdered + picked + fromRecords).distinct()
+        } else {
+            (diseasesFor(visaType) + fromRecords).distinct()
+        }
+    }
+
     fun diseasesForSection(sectionId: String, visaType: String): List<String> {
+        val sec = section(sectionId)
         val fromRecords = data.records
             .filter { it.deletedAt == null && it.sectionId == sectionId && it.visaType == visaType }
             .map { it.diseaseType }
             .filter { it.isNotBlank() }
-        return (diseasesFor(visaType) + fromRecords).distinct()
+        return if (sec != null) {
+            (diseasesForProject(sec.projectId, visaType) + fromRecords).distinct()
+        } else {
+            (diseasesFor(visaType) + fromRecords).distinct()
+        }
+    }
+
+    fun resetDiseaseTemplates() = updateConfig { d ->
+        d.copy(
+            visaTypes = Dict.defaultVisaTypes,
+            diseasesByVisaType = emptyMap(),
+            diseaseSpecs = emptyMap(),
+            methodsByDisease = emptyMap(),
+        )
     }
 
     fun unitOf(disease: String): String =
@@ -470,6 +548,16 @@ object Repo {
     fun recordsOf(sectionId: String, visaType: String, disease: String): List<Record> =
         data.records
             .filter { it.deletedAt == null && it.sectionId == sectionId && it.visaType == visaType && it.diseaseType == disease }
+            .sortedWith(
+                compareBy<Record>({ Dict.directions.indexOf(it.direction) }, { Chainage.sortKey(it.chainage) }, { it.createdAt })
+            )
+
+    fun recordsOfSection(sectionId: String, visaType: String, diseaseFilter: String? = null): List<Record> =
+        data.records
+            .filter {
+                it.deletedAt == null && it.sectionId == sectionId && it.visaType == visaType &&
+                    (diseaseFilter.isNullOrBlank() || it.diseaseType == diseaseFilter)
+            }
             .sortedWith(
                 compareBy<Record>({ Dict.directions.indexOf(it.direction) }, { Chainage.sortKey(it.chainage) }, { it.createdAt })
             )
@@ -728,6 +816,21 @@ object Repo {
     // ---------- 工序照片记录 ----------
 
     fun processes(): List<String> = data.processTypes.ifEmpty { Dict.defaultProcesses }
+
+    fun processesForProject(projectId: String): List<String> {
+        val proj = project(projectId)
+        val fromRecs = data.processRecords
+            .filter { it.deletedAt == null && it.projectId == projectId }
+            .map { it.processName }
+            .filter { it.isNotBlank() }
+        return if (proj?.typesConfigured == true) {
+            val picked = proj.selectedProcesses.orEmpty()
+            val templateOrdered = processes().filter { it in picked }
+            (templateOrdered + picked + fromRecs).distinct()
+        } else {
+            (processes() + fromRecs).distinct()
+        }
+    }
 
     fun processPhotoTypes(): List<String> = data.processPhotoTypes.ifEmpty { Dict.defaultProcessPhotoTypes }
 
