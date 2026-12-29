@@ -1004,6 +1004,15 @@ async def websocket_endpoint(ws: WebSocket, token: str = Query(default="")):
         hub.disconnect(ws)
 
 
+@app.get("/favicon.png")
+@app.get("/favicon.ico")
+def favicon():
+    fp = os.path.join(STATIC_DIR, "favicon.png")
+    if not os.path.exists(fp):
+        raise HTTPException(status_code=404, detail="favicon not found")
+    return FileResponse(fp, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/")
 def web_index():
     index_path = os.path.join(STATIC_DIR, "index.html")
