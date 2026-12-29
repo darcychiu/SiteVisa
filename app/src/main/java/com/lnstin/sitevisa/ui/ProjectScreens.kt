@@ -137,7 +137,7 @@ fun ProjectsScreen(nav: Nav) {
     Scaffold(
         topBar = {
             AppBar(
-                "现场签证记录",
+                "筑迹",
                 "请选择项目 · v$currentVer",
                 actions = {
                     TextButton(

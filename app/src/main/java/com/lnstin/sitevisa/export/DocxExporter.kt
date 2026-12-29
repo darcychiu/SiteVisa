@@ -107,7 +107,7 @@ object DocxExporter {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, MIME)
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/现场签证")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/筑迹")
             }
             val resolver = ctx.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -115,9 +115,9 @@ object DocxExporter {
             (resolver.openOutputStream(uri) ?: throw IOException("无法写入下载目录")).use { out ->
                 src.inputStream().use { it.copyTo(out) }
             }
-            "手机存储/Download/现场签证/$name"
+            "手机存储/Download/筑迹/$name"
         } else {
-            val d = File(ctx.getExternalFilesDir(null), "现场签证").apply { mkdirs() }
+            val d = File(ctx.getExternalFilesDir(null), "筑迹").apply { mkdirs() }
             val f = File(d, name)
             src.copyTo(f, overwrite = true)
             f.absolutePath

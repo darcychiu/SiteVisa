@@ -36,17 +36,17 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/SiteVisa-v${{ steps.ver.outputs.version }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/ZhuJi-v${{ steps.ver.outputs.version }}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SiteVisa-v${{ steps.ver.outputs.version }}
+          name: ZhuJi-v${{ steps.ver.outputs.version }}
           path: dist/*.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: 现场签证记录 v${{ steps.ver.outputs.version }}
+          name: 筑迹 v${{ steps.ver.outputs.version }}
           generate_release_notes: true
           files: dist/*.apk
