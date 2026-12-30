@@ -69,9 +69,10 @@ data class Record(
     val sectionId: String = "",
     val visaType: String = "",
     val diseaseType: String = "",
-    val direction: String = "上行",
+    val direction: String = "",
     /** 用户输入的桩号原文（米数，如 14052.089；也兼容 K14+052.089） */
     val chainage: String = "",
+    val part: String = "",
     val quantity: String = "",
     val method: String = "",
     val remark: String = "",
@@ -84,7 +85,7 @@ data class Record(
     val photos: List<Photo> = emptyList(),
 ) {
     fun isBlank(): Boolean =
-        chainage.isBlank() && quantity.isBlank() && method.isBlank() && remark.isBlank() &&
+        chainage.isBlank() && part.isBlank() && quantity.isBlank() && method.isBlank() && remark.isBlank() &&
             photos.none { it.deletedAt == null }
 }
 
@@ -92,9 +93,10 @@ data class ProcessRecord(
     val id: String = newId(),
     val projectId: String = "",
     val processName: String = "",
-    val direction: String = "上行",
+    val direction: String = "",
     val startChainage: String = "",
     val endChainage: String = "",
+    val part: String = "",
     val workDate: String = "",
     val remark: String = "",
     val createdAt: Long = System.currentTimeMillis(),
@@ -106,9 +108,32 @@ data class ProcessRecord(
     val photos: List<Photo> = emptyList(),
 ) {
     fun isBlank(): Boolean =
-        startChainage.isBlank() && endChainage.isBlank() && remark.isBlank() &&
+        startChainage.isBlank() && endChainage.isBlank() && part.isBlank() && remark.isBlank() &&
             photos.none { it.deletedAt == null }
 }
+
+data class CurveElement(
+    val ks: Double = 0.0,
+    val ke: Double = 0.0,
+    val rs: Double = 0.0,
+    val re: Double = 0.0,
+    val dir: Int = 0, // -1 左转, 0 直线, +1 右转
+)
+
+data class ProjectAlignment(
+    val name: String = "",
+    val centralMeridianDeg: Double = 121.0 + 27.0 / 60.0 + 52.0 / 3600.0,
+    val originLatDeg: Double = 31.0 + 14.0 / 60.0 + 7.0 / 3600.0,
+    val originLonDeg: Double = 121.0 + 28.0 / 60.0 + 1.0 / 3600.0,
+    val scaleFactor: Double = 1.0 + 16.32 / 6371000.0,
+    val anchorS1: Double = 386.16,
+    val anchorX1: Double = -38809.595,
+    val anchorY1: Double = -24861.022,
+    val anchorS2: Double = 20738.84,
+    val anchorX2: Double = -42549.825,
+    val anchorY2: Double = -44526.318,
+    val elements: List<CurveElement> = emptyList(),
+)
 
 data class GpsCalibration(
     val dx: Double = 0.0,
@@ -148,6 +173,7 @@ data class AppData(
     val processTypes: List<String> = Dict.defaultProcesses,
     val processPhotoTypes: List<String> = Dict.defaultProcessPhotoTypes,
     val gpsCalibrations: Map<String, GpsCalibration> = emptyMap(),
+    val alignments: Map<String, ProjectAlignment> = emptyMap(),
     val configUpdatedAt: Long = 0L,
     val configDirty: Boolean = false,
 )

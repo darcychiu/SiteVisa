@@ -158,6 +158,7 @@ object Repo {
                 processTypes = procTypes,
                 processPhotoTypes = procPhotoTypes,
                 gpsCalibrations = d.gpsCalibrations ?: emptyMap(),
+                alignments = d.alignments ?: emptyMap(),
                 configUpdatedAt = d.configUpdatedAt,
                 configDirty = d.configDirty,
             )
@@ -303,6 +304,25 @@ object Repo {
     fun clearCalibration(projectId: String) = update { d ->
         d.copy(
             gpsCalibrations = d.gpsCalibrations - projectId,
+            configUpdatedAt = System.currentTimeMillis(),
+            configDirty = true,
+        )
+    }
+
+    // ---------------- 项目平面曲线要素 ----------------
+    fun alignmentOf(projectId: String): ProjectAlignment? = data.alignments[projectId]
+
+    fun saveAlignment(projectId: String, alignment: ProjectAlignment) = update { d ->
+        d.copy(
+            alignments = d.alignments + (projectId to alignment),
+            configUpdatedAt = System.currentTimeMillis(),
+            configDirty = true,
+        )
+    }
+
+    fun clearAlignment(projectId: String) = update { d ->
+        d.copy(
+            alignments = d.alignments - projectId,
             configUpdatedAt = System.currentTimeMillis(),
             configDirty = true,
         )
@@ -1092,35 +1112,55 @@ object Repo {
         update(triggerSync = false) { d ->
             d.copy(
                 projects = d.projects.map {
-                    if (it.deletedAt == null) it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u }) else it
+                    if (it.deletedAt == null && (it.dirty || it.createdBy.isEmpty())) {
+                        it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u })
+                    } else it
                 },
                 sections = d.sections.map {
-                    if (it.deletedAt == null) it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u }) else it
+                    if (it.deletedAt == null && (it.dirty || it.createdBy.isEmpty())) {
+                        it.copy(dirty = true, createdBy = it.createdBy.ifEmpty { u }, updatedBy = it.updatedBy.ifEmpty { u })
+                    } else it
                 },
                 records = d.records.map { r ->
                     if (r.deletedAt == null) {
-                        r.copy(
-                            dirty = true,
-                            createdBy = r.createdBy.ifEmpty { u },
-                            updatedBy = r.updatedBy.ifEmpty { u },
-                            photos = r.photos.map { ph ->
-                                if (ph.deletedAt == null) ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u }) else ph
-                            },
-                        )
+                        val nextPhotos = r.photos.map { ph ->
+                            if (ph.deletedAt == null && (ph.dirty || !ph.uploaded)) {
+                                ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u })
+                            } else ph
+                        }
+                        val needRecDirty = r.dirty || r.createdBy.isEmpty()
+                        if (needRecDirty) {
+                            r.copy(
+                                dirty = true,
+                                createdBy = r.createdBy.ifEmpty { u },
+                                updatedBy = r.updatedBy.ifEmpty { u },
+                                photos = nextPhotos,
+                            )
+                        } else {
+                            r.copy(photos = nextPhotos)
+                        }
                     } else {
                         r
                     }
                 },
                 processRecords = d.processRecords.map { pr ->
                     if (pr.deletedAt == null) {
-                        pr.copy(
-                            dirty = true,
-                            createdBy = pr.createdBy.ifEmpty { u },
-                            updatedBy = pr.updatedBy.ifEmpty { u },
-                            photos = pr.photos.map { ph ->
-                                if (ph.deletedAt == null) ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u }) else ph
-                            },
-                        )
+                        val nextPhotos = pr.photos.map { ph ->
+                            if (ph.deletedAt == null && (ph.dirty || !ph.uploaded)) {
+                                ph.copy(dirty = true, uploadedBy = ph.uploadedBy.ifEmpty { u })
+                            } else ph
+                        }
+                        val needPrDirty = pr.dirty || pr.createdBy.isEmpty()
+                        if (needPrDirty) {
+                            pr.copy(
+                                dirty = true,
+                                createdBy = pr.createdBy.ifEmpty { u },
+                                updatedBy = pr.updatedBy.ifEmpty { u },
+                                photos = nextPhotos,
+                            )
+                        } else {
+                            pr.copy(photos = nextPhotos)
+                        }
                     } else {
                         pr
                     }
@@ -1189,6 +1229,8 @@ object Repo {
         remoteCalibrations: Map<String, GpsCalibration>?,
         remoteCalUpdatedAt: Long,
         remoteProcessRecords: List<RemoteProcessRecord> = emptyList(),
+        remoteAlignments: Map<String, ProjectAlignment>? = null,
+        remoteAlignUpdatedAt: Long = 0L,
     ) {
         update(triggerSync = false) { d ->
             val projMap = d.projects.associateBy { it.id }.toMutableMap()
@@ -1227,13 +1269,14 @@ object Repo {
                         diseaseType = rr.diseaseType,
                         direction = rr.direction,
                         chainage = rr.chainage,
+                        part = rr.part,
                         quantity = rr.quantity,
                         method = rr.method,
                         remark = rr.remark,
                         createdAt = rr.createdAt,
-                        createdBy = rr.createdBy,
+                        createdBy = rr.createdBy.ifBlank { loc?.createdBy.orEmpty() },
                         updatedAt = rr.updatedAt,
-                        updatedBy = rr.updatedBy,
+                        updatedBy = rr.updatedBy.ifBlank { loc?.updatedBy.orEmpty() },
                         deletedAt = rr.deletedAt,
                         dirty = false,
                         photos = loc?.photos ?: emptyList(),
@@ -1252,12 +1295,13 @@ object Repo {
                         direction = rpr.direction,
                         startChainage = rpr.startChainage,
                         endChainage = rpr.endChainage,
+                        part = rpr.part,
                         workDate = rpr.workDate,
                         remark = rpr.remark,
                         createdAt = rpr.createdAt,
-                        createdBy = rpr.createdBy,
+                        createdBy = rpr.createdBy.ifBlank { loc?.createdBy.orEmpty() },
                         updatedAt = rpr.updatedAt,
-                        updatedBy = rpr.updatedBy,
+                        updatedBy = rpr.updatedBy.ifBlank { loc?.updatedBy.orEmpty() },
                         deletedAt = rpr.deletedAt,
                         dirty = false,
                         photos = loc?.photos ?: emptyList(),
@@ -1352,6 +1396,13 @@ object Repo {
                 nextD = nextD.copy(
                     gpsCalibrations = remoteCalibrations,
                     configUpdatedAt = max(nextD.configUpdatedAt, remoteCalUpdatedAt),
+                    configDirty = false,
+                )
+            }
+            if (remoteAlignments != null && remoteAlignUpdatedAt >= d.configUpdatedAt) {
+                nextD = nextD.copy(
+                    alignments = remoteAlignments,
+                    configUpdatedAt = max(nextD.configUpdatedAt, remoteAlignUpdatedAt),
                     configDirty = false,
                 )
             }

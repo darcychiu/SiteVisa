@@ -313,7 +313,8 @@ def build_docx(
             if m:
                 extras.append(m)
             p = _add_para(doc, "", before_pt=10, after_pt=4, keep_next=True)
-            r1 = p.add_run(f"{i + 1}. {r.get('direction', '')} {fmt_chainage(str(r.get('chainage', '')))}")
+            loc_str = " ".join(x for x in [str(r.get("direction", "")).strip(), fmt_chainage(str(r.get("chainage", ""))), str(r.get("part", "")).strip()] if x)
+            r1 = p.add_run(f"{i + 1}. {loc_str}")
             _set_run_font(r1, 11, bold=True)
             r2 = p.add_run(f"　（{'，'.join(extras)}）")
             _set_run_font(r2, 10, bold=False)
@@ -356,7 +357,9 @@ def build_docx(
                                 tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                                 tp.paragraph_format.space_before = Pt(0)
                                 tp.paragraph_format.space_after = Pt(4)
-                                tr = tp.add_run(fmt_time(ph.get("takenAt")))
+                                shooter = str(ph.get("uploadedBy") or "").strip()
+                                cap_txt = f"拍摄：{shooter} · {fmt_time(ph.get('takenAt'))}" if shooter else fmt_time(ph.get("takenAt"))
+                                tr = tp.add_run(cap_txt)
                                 _set_run_font(tr, 7.5, color="666666")
                             except Exception:
                                 tr = para.add_run("（照片损坏）")
@@ -523,8 +526,10 @@ def build_process_docx(
         core_types = ["施工前", "施工中", "施工后"]
         for idx, r in enumerate(recs):
             loc = _fmt_process_chainage(r.get("startChainage", ""), r.get("endChainage", ""))
+            part = str(r.get("part", "") or "").strip()
             wdate = str(r.get("workDate", "") or fmt_time(r.get("createdAt"))[:10])
-            title = f"{idx + 1}. {r.get('direction', '')} {loc}    {proc_name}    施工日期：{wdate}"
+            head_loc = " ".join(x for x in [str(r.get("direction", "")).strip(), loc, part] if x)
+            title = f"{idx + 1}. {head_loc}    {proc_name}    施工日期：{wdate}"
             _add_para(doc, title, size_pt=10.5, bold=True, before_pt=10, after_pt=4, keep_next=True)
             photos = r.get("photos") or []
             present = list(dict.fromkeys(ph.get("type", "") for ph in photos if ph.get("type")))
@@ -575,7 +580,9 @@ def build_process_docx(
                                 tp.alignment = WD_ALIGN_PARAGRAPH.CENTER
                                 tp.paragraph_format.space_before = Pt(0)
                                 tp.paragraph_format.space_after = Pt(4)
-                                tr = tp.add_run(fmt_time(ph.get("takenAt")))
+                                shooter = str(ph.get("uploadedBy") or "").strip()
+                                cap_txt = f"拍摄：{shooter} · {fmt_time(ph.get('takenAt'))}" if shooter else fmt_time(ph.get("takenAt"))
+                                tr = tp.add_run(cap_txt)
                                 _set_run_font(tr, 7.5, color="666666")
                             except Exception:
                                 tr = para.add_run("（照片损坏）")

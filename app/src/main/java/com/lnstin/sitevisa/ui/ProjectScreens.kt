@@ -84,15 +84,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.lnstin.sitevisa.data.CurveElement
 import com.lnstin.sitevisa.data.Dict
 import com.lnstin.sitevisa.data.Photo
 import com.lnstin.sitevisa.data.ProcessRecord
 import com.lnstin.sitevisa.data.Project
+import com.lnstin.sitevisa.data.ProjectAlignment
 import com.lnstin.sitevisa.data.Record
 import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.data.Section
 import com.lnstin.sitevisa.export.DocxExporter
 import com.lnstin.sitevisa.export.ExportResult
+import com.lnstin.sitevisa.sync.StorageStats
 import com.lnstin.sitevisa.sync.SyncManager
 import com.lnstin.sitevisa.util.AppUpdater
 import com.lnstin.sitevisa.util.Chainage
@@ -1061,6 +1064,8 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val cal = Repo.calibrationOf(projectId)
+    val customAlign = Repo.alignmentOf(projectId)
+    val engine = S36Alignment.engineFor(projectId)
 
     var lastLoc by remember { mutableStateOf<Location?>(null) }
     var lastMeasuredAt by remember { mutableLongStateOf(0L) }
@@ -1069,6 +1074,7 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
     var pendingAction by remember { mutableStateOf<String?>(null) }
     var locating by remember { mutableStateOf(false) }
     var cancelLocate by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showAlignEditor by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose { cancelLocate?.invoke() }
@@ -1109,7 +1115,12 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
             onResult = { loc ->
                 locating = false
                 cancelLocate = null
-                val newCal = S36Alignment.computeCalibration(
+                val eng = S36Alignment.engineFor(projectId)
+                if (eng == null) {
+                    Toast.makeText(ctx, "请先为本项目配置平面曲线要素", Toast.LENGTH_LONG).show()
+                    return@requestOnce
+                }
+                val newCal = eng.computeCalibration(
                     loc.latitude,
                     loc.longitude,
                     meters.toDouble(),
@@ -1158,8 +1169,8 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
 
     val parsed = Chainage.parse(refInput)
     val parsedOffset = offsetInput.trim().toDoubleOrNull()
-    val measResult = remember(lastLoc, cal) {
-        lastLoc?.let { S36Alignment.project(it.latitude, it.longitude, cal) }
+    val measResult = remember(lastLoc, cal, engine) {
+        if (lastLoc != null && engine != null) engine.project(lastLoc!!.latitude, lastLoc!!.longitude, cal) else null
     }
     val laneOptions = listOf(
         "上行硬路肩边 (+12.25m)" to "12.25",
@@ -1176,17 +1187,47 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // ---------- 卡片 0：本项目平面曲线要素 ----------
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("本项目平面曲线要素", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    val alignSummary = when {
+                        customAlign != null && customAlign.elements.isNotEmpty() -> {
+                            val eng = engine
+                            val range = if (eng != null) "K%.0f~K%.0f".format(eng.minChainage / 1000.0, eng.maxChainage / 1000.0) else ""
+                            "已自定义：${customAlign.name.ifBlank { "项目曲线" }}（${customAlign.elements.size} 个线元 $range）"
+                        }
+                        engine != null -> "当前使用内置预设：S36 亭枫高速（28 个线元，上海 2000 坐标系）"
+                        else -> "未配置平面曲线要素（非 S36 项目请导入或自定义线元后使用 GPS 算桩号）"
+                    }
+                    Text(alignSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { showAlignEditor = true }) { Text("编辑线元") }
+                        OutlinedButton(onClick = {
+                            Repo.saveAlignment(projectId, S36Alignment.preset())
+                            Toast.makeText(ctx, "已导入 S36 平曲线预设", Toast.LENGTH_SHORT).show()
+                        }) { Text("导入 S36 预设") }
+                        if (customAlign != null) {
+                            TextButton(onClick = {
+                                Repo.clearAlignment(projectId)
+                                Toast.makeText(ctx, "已清除本项目自定义曲线", Toast.LENGTH_SHORT).show()
+                            }) { Text("清除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+
             // ---------- 卡片 1：单次桩位测量 ----------
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("单次桩位测量", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "点击按钮读取当前手机 GPS 坐标，结合 S36 平曲线实时换算当前方向、桩号与偏距。",
+                        "点击按钮读取当前手机 GPS 坐标，结合本项目平曲线实时换算当前方向、桩号与偏距。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Button(
-                        enabled = !locating,
+                        enabled = !locating && engine != null,
                         onClick = { launchWithPerm("measure") { startMeasure() } },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -1345,6 +1386,17 @@ fun GpsToolsScreen(nav: Nav, projectId: String) {
             cancelLocate = null
             locating = false
         })
+    }
+
+    if (showAlignEditor) {
+        AlignmentEditDialog(
+            initial = customAlign ?: S36Alignment.preset().copy(name = "${project.name}曲线"),
+            onSave = {
+                Repo.saveAlignment(projectId, it)
+                Toast.makeText(ctx, "已保存本项目平面曲线要素（${it.elements.size} 个线元）", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showAlignEditor = false },
+        )
     }
 }
 
@@ -1741,6 +1793,22 @@ fun SyncSettingsScreen(nav: Nav) {
     var passcode by remember { mutableStateOf("") }
     var busyMsg by remember { mutableStateOf<String?>(null) }
     var confirmUploadAll by remember { mutableStateOf(false) }
+    var storage by remember { mutableStateOf<StorageStats?>(null) }
+    var storageLoading by remember { mutableStateOf(false) }
+
+    fun loadStorage() {
+        if (!acc.isLoggedIn) return
+        scope.launch {
+            storageLoading = true
+            val res = SyncManager.fetchStorageStats()
+            storageLoading = false
+            res.onSuccess { storage = it }
+        }
+    }
+
+    LaunchedEffect(acc.isLoggedIn, acc.serverUrl) {
+        if (acc.isLoggedIn) loadStorage()
+    }
 
     Scaffold(
         topBar = { AppBar("团队云同步", if (acc.isLoggedIn) acc.userName else "未登录", onBack = { nav.back() }) },
@@ -1830,6 +1898,37 @@ fun SyncSettingsScreen(nav: Nav) {
                     }
                 }
 
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("服务器硬盘空间", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            TextButton(enabled = !storageLoading, onClick = { loadStorage() }) {
+                                Text(if (storageLoading) "查询中…" else "刷新")
+                            }
+                        }
+                        val st = storage
+                        if (st == null) {
+                            Text(
+                                if (storageLoading) "正在获取服务器空间信息…" else "点击刷新查看应用占用与可用空间",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            val usedPct = if (st.diskTotalBytes > 0L) (st.diskUsedBytes.toFloat() / st.diskTotalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                            Text(
+                                "应用占用：${fmtBytes(st.appUsedBytes)}（原图 ${st.photoCount} 张 / ${fmtBytes(st.photoBytes)} · 缩略图 ${fmtBytes(st.thumbBytes)} · 数据库 ${fmtBytes(st.dbBytes)}）",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "服务器可用：${fmtBytes(st.diskFreeBytes)} / 总共 ${fmtBytes(st.diskTotalBytes)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            LinearProgressIndicator(progress = { usedPct }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
                 Button(
                     enabled = busyMsg == null && !SyncManager.syncing,
                     onClick = {
@@ -1882,4 +1981,98 @@ fun SyncSettingsScreen(nav: Nav) {
             onDismiss = { confirmUploadAll = false },
         )
     }
+}
+
+private fun fmtBytes(bytes: Long): String {
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(Locale.US, "%.1f KB", bytes / kb)
+        else -> "$bytes B"
+    }
+}
+
+@Composable
+private fun AlignmentEditDialog(
+    initial: ProjectAlignment,
+    onSave: (ProjectAlignment) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var name by remember { mutableStateOf(initial.name) }
+    var centralMeridian by remember { mutableStateOf(initial.centralMeridianDeg.toString()) }
+    var originLat by remember { mutableStateOf(initial.originLatDeg.toString()) }
+    var originLon by remember { mutableStateOf(initial.originLonDeg.toString()) }
+    var scaleFactor by remember { mutableStateOf(initial.scaleFactor.toString()) }
+    var anchor1 by remember { mutableStateOf("${initial.anchorS1},${initial.anchorX1},${initial.anchorY1}") }
+    var anchor2 by remember { mutableStateOf("${initial.anchorS2},${initial.anchorX2},${initial.anchorY2}") }
+    var elemsText by remember {
+        mutableStateOf(
+            initial.elements.joinToString("\n") { "${it.ks},${it.ke},${it.rs},${it.re},${it.dir}" }
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("编辑项目平面曲线要素") },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("曲线名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = centralMeridian, onValueChange = { centralMeridian = it }, label = { Text("中央子午线(°)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = scaleFactor, onValueChange = { scaleFactor = it }, label = { Text("尺度因子") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = originLat, onValueChange = { originLat = it }, label = { Text("原点纬度(°)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = originLon, onValueChange = { originLon = it }, label = { Text("原点经度(°)") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(value = anchor1, onValueChange = { anchor1 = it }, label = { Text("控制点1 (桩号,X,Y)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = anchor2, onValueChange = { anchor2 = it }, label = { Text("控制点2 (桩号,X,Y)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = elemsText,
+                    onValueChange = { elemsText = it },
+                    label = { Text("线元表（每行: 起点,终点,起点半径,终点半径,方向）") },
+                    placeholder = { Text("方向: -1左转 0直线 1右转，直线半径填0") },
+                    minLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                try {
+                    val a1 = anchor1.split(",").map { it.trim().toDouble() }
+                    val a2 = anchor2.split(",").map { it.trim().toDouble() }
+                    val elems = elemsText.lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .map { line ->
+                            val p = line.split(Regex("[,，\\s]+")).map { it.trim() }
+                            require(p.size >= 5) { "线元格式错误：$line" }
+                            CurveElement(p[0].toDouble(), p[1].toDouble(), p[2].toDouble(), p[3].toDouble(), p[4].toInt())
+                        }
+                    require(elems.isNotEmpty()) { "请至少填写 1 个线元" }
+                    onSave(
+                        ProjectAlignment(
+                            name = name.trim().ifBlank { "项目曲线" },
+                            centralMeridianDeg = centralMeridian.toDouble(),
+                            originLatDeg = originLat.toDouble(),
+                            originLonDeg = originLon.toDouble(),
+                            scaleFactor = scaleFactor.toDouble(),
+                            anchorS1 = a1[0], anchorX1 = a1[1], anchorY1 = a1[2],
+                            anchorS2 = a2[0], anchorX2 = a2[1], anchorY2 = a2[2],
+                            elements = elems,
+                        )
+                    )
+                    onDismiss()
+                } catch (e: Exception) {
+                    Toast.makeText(ctx, "参数格式错误：${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }

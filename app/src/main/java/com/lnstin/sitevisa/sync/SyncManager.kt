@@ -12,6 +12,7 @@ import com.lnstin.sitevisa.data.AppData
 import com.lnstin.sitevisa.data.GpsCalibration
 import com.lnstin.sitevisa.data.Photo
 import com.lnstin.sitevisa.data.Project
+import com.lnstin.sitevisa.data.ProjectAlignment
 import com.lnstin.sitevisa.data.Repo
 import com.lnstin.sitevisa.data.Section
 import com.lnstin.sitevisa.data.SyncAccount
@@ -44,8 +45,9 @@ data class RemoteRecord(
     val sectionId: String = "",
     val visaType: String = "",
     val diseaseType: String = "",
-    val direction: String = "上行",
+    val direction: String = "",
     val chainage: String = "",
+    val part: String = "",
     val quantity: String = "",
     val method: String = "",
     val remark: String = "",
@@ -72,9 +74,10 @@ data class RemoteProcessRecord(
     val id: String = "",
     val projectId: String = "",
     val processName: String = "",
-    val direction: String = "上行",
+    val direction: String = "",
     val startChainage: String = "",
     val endChainage: String = "",
+    val part: String = "",
     val workDate: String = "",
     val remark: String = "",
     val createdAt: Long = 0L,
@@ -99,6 +102,17 @@ private data class RemoteConfig(
     val value: Any? = null,
     val updatedAt: Long = 0L,
     val updatedBy: String = "",
+)
+
+data class StorageStats(
+    val photoCount: Int = 0,
+    val photoBytes: Long = 0L,
+    val thumbBytes: Long = 0L,
+    val dbBytes: Long = 0L,
+    val appUsedBytes: Long = 0L,
+    val diskTotalBytes: Long = 0L,
+    val diskUsedBytes: Long = 0L,
+    val diskFreeBytes: Long = 0L,
 )
 
 private data class PushRejected(val type: String = "", val id: String = "", val reason: String = "")
@@ -344,6 +358,11 @@ object SyncManager {
                     "value" to snapshot.gpsCalibrations,
                     "updatedAt" to snapshot.configUpdatedAt,
                 ),
+                mapOf(
+                    "key" to "alignments",
+                    "value" to snapshot.alignments,
+                    "updatedAt" to snapshot.configUpdatedAt,
+                ),
             )
         } else {
             emptyList()
@@ -373,7 +392,7 @@ object SyncManager {
                 mapOf(
                     "id" to r.id, "sectionId" to r.sectionId, "visaType" to r.visaType,
                     "diseaseType" to r.diseaseType, "direction" to r.direction,
-                    "chainage" to r.chainage, "quantity" to r.quantity, "method" to r.method,
+                    "chainage" to r.chainage, "part" to r.part, "quantity" to r.quantity, "method" to r.method,
                     "remark" to r.remark, "createdAt" to r.createdAt, "createdBy" to r.createdBy,
                     "updatedAt" to r.updatedAt, "updatedBy" to r.updatedBy, "deletedAt" to r.deletedAt,
                 )
@@ -382,7 +401,7 @@ object SyncManager {
                 mapOf(
                     "id" to pr.id, "projectId" to pr.projectId, "processName" to pr.processName,
                     "direction" to pr.direction, "startChainage" to pr.startChainage,
-                    "endChainage" to pr.endChainage, "workDate" to pr.workDate,
+                    "endChainage" to pr.endChainage, "part" to pr.part, "workDate" to pr.workDate,
                     "remark" to pr.remark, "createdAt" to pr.createdAt, "createdBy" to pr.createdBy,
                     "updatedAt" to pr.updatedAt, "updatedBy" to pr.updatedBy, "deletedAt" to pr.deletedAt,
                 )
@@ -473,6 +492,8 @@ object SyncManager {
         var remoteDictsAt = 0L
         var remoteCal: Map<String, GpsCalibration>? = null
         var remoteCalAt = 0L
+        var remoteAlign: Map<String, ProjectAlignment>? = null
+        var remoteAlignAt = 0L
 
         for (cfg in pull.configs) {
             if (cfg.key == "dicts" && cfg.value is Map<*, *>) {
@@ -483,6 +504,10 @@ object SyncManager {
                 val type = object : TypeToken<Map<String, GpsCalibration>>() {}.type
                 remoteCal = gson.fromJson(gson.toJson(cfg.value), type)
                 remoteCalAt = cfg.updatedAt
+            } else if (cfg.key == "alignments" && cfg.value != null) {
+                val type = object : TypeToken<Map<String, ProjectAlignment>>() {}.type
+                remoteAlign = gson.fromJson(gson.toJson(cfg.value), type)
+                remoteAlignAt = cfg.updatedAt
             }
         }
 
@@ -497,6 +522,8 @@ object SyncManager {
                 remoteCalibrations = remoteCal,
                 remoteCalUpdatedAt = remoteCalAt,
                 remoteProcessRecords = pull.processRecords,
+                remoteAlignments = remoteAlign,
+                remoteAlignUpdatedAt = remoteAlignAt,
             )
             if (pull.latestSeq > account.lastSeq) {
                 saveAccount(account.copy(lastSeq = pull.latestSeq))
@@ -505,9 +532,8 @@ object SyncManager {
 
         // 后台拉取队友新增照片的缩略图（~25KB/张）
         val missingThumbs = withContext(Dispatchers.Main) {
-            Repo.data.records
-                .filter { it.deletedAt == null }
-                .flatMap { it.photos }
+            (Repo.data.records.filter { it.deletedAt == null }.flatMap { it.photos } +
+                Repo.data.processRecords.filter { it.deletedAt == null }.flatMap { it.photos })
                 .filter { ph ->
                     ph.deletedAt == null && ph.uploaded &&
                         !Repo.photoFile(ph).exists() && !Repo.thumbFile(ph).exists()
@@ -515,6 +541,25 @@ object SyncManager {
         }
         for (ph in missingThumbs) {
             downloadFile(acc, ph.id, thumb = true, dest = Repo.thumbFile(ph))
+        }
+    }
+
+    suspend fun fetchStorageStats(): Result<StorageStats> = withContext(Dispatchers.IO) {
+        val acc = account
+        if (!acc.isLoggedIn) return@withContext Result.failure(IOException("未登录"))
+        try {
+            val req = Request.Builder()
+                .url("${acc.serverUrl}/api/storage")
+                .header("Authorization", "Bearer ${acc.token}")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext Result.failure(IOException("HTTP ${resp.code}"))
+                val body = resp.body?.string().orEmpty()
+                Result.success(gson.fromJson(body, StorageStats::class.java))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

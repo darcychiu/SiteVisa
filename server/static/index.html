@@ -127,6 +127,7 @@
       <button id="modeRecentBtn" class="btn-top">今日/最近</button>
     </div>
     <span id="wsBadge" class="pill">连接中…</span>
+    <span id="storageBadge" class="pill" style="cursor:pointer" title="点击刷新服务器硬盘空间" onclick="loadStorage()">空间查询中…</span>
     <div class="spacer"></div>
     <button id="tmplLibBtn" class="btn-top">模板库</button>
     <span id="userBadge" class="pill"></span>
@@ -436,6 +437,28 @@ async function pullSync(full = false) {
   }
   state.seq = data.latestSeq || state.seq;
   renderAll();
+  loadStorage();
+}
+
+function fmtBytesWeb(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+  if (b >= 1024) return (b / 1024).toFixed(1) + " KB";
+  return b + " B";
+}
+
+async function loadStorage() {
+  if (!state.token) return;
+  try {
+    const resp = await api("/api/storage");
+    const st = await resp.json();
+    const el = $("storageBadge");
+    if (el) {
+      el.textContent = `占用 ${fmtBytesWeb(st.appUsedBytes)} · 可用 ${fmtBytesWeb(st.diskFreeBytes)}`;
+      el.title = `原图 ${st.photoCount} 张（${fmtBytesWeb(st.photoBytes)}）｜缩略图 ${fmtBytesWeb(st.thumbBytes)}｜数据库 ${fmtBytesWeb(st.dbBytes)}｜总磁盘 ${fmtBytesWeb(st.diskTotalBytes)}（点击刷新）`;
+    }
+  } catch {}
 }
 
 async function pushPayload(payload) {
@@ -670,14 +693,16 @@ function renderAll() {
     const thumbs = phs.map(ph => {
       const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
       const imgTag = ph.hasFile ? `<img src="${url}" loading="lazy" alt="${esc(ph.type)}" />` : `<div style="height:78px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#999">上传中</div>`;
-      return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(ph.type)}</div></div>`;
+      const tagTxt = ph.uploadedBy ? `${ph.type} · ${ph.uploadedBy}` : ph.type;
+      return `<div class="thumb-box" title="${esc(tagTxt)}" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(tagTxt)}</div></div>`;
     }).join("");
     const delBtn = canDelete(r.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="deleteRecord('${esc(r.id)}')">删除</button>` : "";
+    const recLoc = [r.direction, fmtChainage(r.chainage), r.part].filter(Boolean).join(" ");
     return `<div class="rec-card">
       <div class="rec-top">
         <div class="idx-badge">${idx + 1}</div>
         <div class="rec-main">
-          <div class="rec-title">${esc(r.direction)} ${esc(fmtChainage(r.chainage))}</div>
+          <div class="rec-title">${esc(recLoc)}</div>
           <div class="rec-sub">${infoParts}${r.remark ? " · 备注：" + esc(r.remark) : ""}</div>
           <div class="rec-attr">${attr}</div>
         </div>
@@ -792,14 +817,24 @@ window.openRecordModal = id => {
       <div class="field"><label>病害/子类型</label>
         <select id="mRecDis">${dList.map(d => `<option ${d===curDis?"selected":""}>${esc(d)}</option>`).join("")}</select>
       </div>
-      <div class="field"><label>线路方向</label>
-        <select id="mRecDir"><option ${curDir==="上行"?"selected":""}>上行</option><option ${curDir==="下行"?"selected":""}>下行</option></select>
+      <div class="field"><label>线路方向（可选）</label>
+        <select id="mRecDir">
+          <option value="" ${curDir===""?"selected":""}>不限（可选）</option>
+          <option value="上行" ${curDir==="上行"?"selected":""}>上行</option>
+          <option value="下行" ${curDir==="下行"?"selected":""}>下行</option>
+        </select>
       </div>
     </div>
-    <div class="field">
-      <label>里程桩号（米，如 14052.089）</label>
-      <input id="mRecCh" value="${esc(r?.chainage||"")}" placeholder="14052.089" />
-      <div id="mRecChHint" class="hint">${r?.chainage ? "→ " + esc(fmtChainage(r.chainage)) : ""}</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="field">
+        <label>里程桩号（米，如 14052.089）</label>
+        <input id="mRecCh" value="${esc(r?.chainage||"")}" placeholder="14052.089" />
+        <div id="mRecChHint" class="hint">${r?.chainage ? "→ " + esc(fmtChainage(r.chainage)) : ""}</div>
+      </div>
+      <div class="field">
+        <label>部位（可选）</label>
+        <input id="mRecPart" value="${esc(r?.part||"")}" placeholder="如 行车道 / 超车道 / 左幅桥面" />
+      </div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
       <div class="field"><label id="mQtyLbl">${esc(labelOf(curDis))}（${esc(unitOf(curDis))}，可选）</label><input id="mRecQty" value="${esc(r?.quantity||"")}" /></div>
@@ -846,7 +881,7 @@ window.saveRecord = async id => {
     await pushPayload({
       records: [{
         id: rid, sectionId: state.selectedSectionId, visaType: state.selectedVisaType,
-        diseaseType: $("mRecDis").value, direction: $("mRecDir").value, chainage: ch,
+        diseaseType: $("mRecDis").value, direction: $("mRecDir").value, chainage: ch, part: $("mRecPart").value.trim(),
         quantity: $("mRecQty").value.trim(), method: $("mRecMet").value.trim(), remark: $("mRecRem").value.trim(),
         createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now,
       }],
@@ -878,7 +913,8 @@ window.openPhotoViewer = phId => {
   const baseTypes = isProc ? processPhotoTypes() : photoTypes();
   const pTypes = [...new Set([...baseTypes, ph.type])];
   const delBtn = canDelete(ph.uploadedBy) ? `<button class="btn btn-danger" onclick="deletePhoto('${esc(ph.id)}')">删除照片</button>` : "";
-  openModal(`<h3>${esc(ph.type)}照片 · ${esc(fmtTime(ph.takenAt))}</h3>
+  const shooterTxt = ph.uploadedBy ? ` · 拍摄人：${esc(ph.uploadedBy)}` : "";
+  openModal(`<h3>${esc(ph.type)}照片 · ${esc(fmtTime(ph.takenAt))}${shooterTxt}</h3>
     ${ph.hasFile ? `<img class="viewer-img" src="${fullUrl}" />` : `<div class="empty">手机端尚未完成照片上传</div>`}
     <div style="display:flex;align-items:center;gap:8px;margin-top:12px;flex-wrap:wrap">
       <span>修改类型：</span>
@@ -1039,14 +1075,16 @@ function renderProcessView(curProj) {
     const thumbs = phs.map(ph => {
       const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
       const imgTag = ph.hasFile ? `<img src="${url}" loading="lazy" alt="${esc(ph.type)}" />` : `<div style="height:78px;display:flex;align-items:center;justify-content:center;font-size:11px;color:#999">上传中</div>`;
-      return `<div class="thumb-box" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(ph.type)}</div></div>`;
+      const tagTxt = ph.uploadedBy ? `${ph.type} · ${ph.uploadedBy}` : ph.type;
+      return `<div class="thumb-box" title="${esc(tagTxt)}" onclick="openPhotoViewer('${esc(ph.id)}')">${imgTag}<div class="tag">${esc(tagTxt)}</div></div>`;
     }).join("");
     const delBtn = canDelete(r.createdBy) ? `<button class="btn btn-danger btn-sm" onclick="deleteProcessRecord('${esc(r.id)}')">删除</button>` : "";
+    const procLoc = [r.direction, fmtProcessLoc(r), r.part].filter(Boolean).join(" ");
     return `<div class="rec-card">
       <div class="rec-top">
         <div class="idx-badge">${idx + 1}</div>
         <div class="rec-main">
-          <div class="rec-title">${esc(r.processName)} · ${esc(r.direction)} ${esc(fmtProcessLoc(r))}</div>
+          <div class="rec-title">${esc(r.processName)} · ${esc(procLoc)}</div>
           <div class="rec-sub">${r.remark ? "备注：" + esc(r.remark) : "无备注"} · ${phs.length} 张照片</div>
           <div class="rec-attr">${attr}</div>
         </div>
@@ -1213,19 +1251,26 @@ window.openProcessRecordModal = (id = "") => {
   const procs = [...new Set([...processesForProject(curProj), ...(ex ? [ex.processName] : [])])];
   if (!procs.length) return openProjectTypePickerModal(state.selectedProjectId);
   const curProc = ex?.processName || state.selectedProcess || procs[0];
-  const dir = ex?.direction || "上行";
+  const dir = ex ? (ex.direction || "") : "";
   const today = new Date().toISOString().slice(0, 10);
   const pTypes = processPhotoTypes();
   openModal(`<h3>${ex ? "编辑工序记录" : "新建工序记录"}</h3>
     <div class="field"><label>施工工序</label><select id="mpProc">${procs.map(p => `<option ${p===curProc?"selected":""}>${esc(p)}</option>`).join("")}</select></div>
     <div class="row2">
-      <div class="field"><label>方向</label><select id="mpDir"><option ${dir==="上行"?"selected":""}>上行</option><option ${dir==="下行"?"selected":""}>下行</option></select></div>
+      <div class="field"><label>方向（可选）</label>
+        <select id="mpDir">
+          <option value="" ${dir===""?"selected":""}>不限（可选）</option>
+          <option value="上行" ${dir==="上行"?"selected":""}>上行</option>
+          <option value="下行" ${dir==="下行"?"selected":""}>下行</option>
+        </select>
+      </div>
       <div class="field"><label>施工日期</label><input id="mpDate" type="date" value="${esc(ex?.workDate || today)}" /></div>
     </div>
     <div class="row2">
       <div class="field"><label>起点桩号（可只填起点）</label><input id="mpStart" value="${esc(ex?.startChainage || "")}" placeholder="如 K12+350 或 12.350" /></div>
       <div class="field"><label>终点桩号（单点可留空）</label><input id="mpEnd" value="${esc(ex?.endChainage || "")}" placeholder="如 K12+500（可选）" /></div>
     </div>
+    <div class="field"><label>部位（可选）</label><input id="mpPart" value="${esc(ex?.part || "")}" placeholder="如 行车道 / 超车道 / 硬路肩 / 左幅桥面" /></div>
     <div class="field"><label>备注</label><textarea id="mpRemark" placeholder="施工情况、材料或部位说明">${esc(ex?.remark || "")}</textarea></div>
     <div class="field"><label>上传工序照片（可选，支持多选）</label>
       <div style="display:flex;gap:8px;align-items:center">
@@ -1256,6 +1301,7 @@ window.saveProcessRecord = async id => {
         id: recId, projectId: state.selectedProjectId,
         processName: $("mpProc").value, direction: $("mpDir").value,
         startChainage: $("mpStart").value.trim(), endChainage: $("mpEnd").value.trim(),
+        part: $("mpPart").value.trim(),
         workDate: $("mpDate").value || new Date().toISOString().slice(0, 10),
         remark: $("mpRemark").value.trim(),
         createdAt: ex?.createdAt || now, createdBy: ex?.createdBy || state.userName, updatedAt: now,

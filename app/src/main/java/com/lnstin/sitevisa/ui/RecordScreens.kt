@@ -132,6 +132,7 @@ fun SectionRecordsScreen(nav: Nav, sectionId: String, visaType: String, initialD
                 (q.isEmpty() ||
                     r.chainage.contains(q, ignoreCase = true) ||
                     Chainage.display(r.chainage).contains(q, ignoreCase = true) ||
+                    r.part.contains(q, ignoreCase = true) ||
                     r.diseaseType.contains(q, ignoreCase = true) ||
                     r.method.contains(q, ignoreCase = true) ||
                     r.remark.contains(q, ignoreCase = true) ||
@@ -371,7 +372,7 @@ private fun RecordCard(index: Int, r: Record, onClick: () -> Unit, onDelete: () 
                         }
                     }
                     Text(
-                        "${r.direction} ${Chainage.display(r.chainage)}".trim(),
+                        listOf(r.direction.trim(), Chainage.display(r.chainage), r.part.trim()).filter { it.isNotEmpty() }.joinToString(" "),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
@@ -433,6 +434,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
     val methods = Repo.methodsFor(disease)
 
     var chainage by remember(recordId) { mutableStateOf(record.chainage) }
+    var part by remember(recordId) { mutableStateOf(record.part) }
     var quantity by remember(recordId) { mutableStateOf(record.quantity) }
     var method by remember(recordId) { mutableStateOf(record.method) }
     var remark by remember(recordId) { mutableStateOf(record.remark) }
@@ -470,7 +472,12 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
             onResult = { loc ->
                 locating = false
                 cancelLocate = null
-                val res = S36Alignment.project(loc.latitude, loc.longitude, cal)
+                val eng = S36Alignment.engineFor(section?.projectId)
+                if (eng == null) {
+                    Toast.makeText(ctx, "当前项目未配置平曲线要素，请先在项目页「GPS」中导入或自定义", Toast.LENGTH_LONG).show()
+                    return@requestOnce
+                }
+                val res = eng.project(loc.latitude, loc.longitude, cal)
                 val metersStr = String.format(Locale.US, "%.1f", res.chainageMeters)
                 chainage = metersStr
                 chainageError = false
@@ -483,8 +490,8 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                     "左偏 ${fmtNum(abs(res.offsetMeters))}m"
                 }
                 val note = when {
-                    res.outOfLine -> "\n注意：当前距 S36 线路中线超过 50m，请核对位置"
-                    cal == null -> "\n提示：当前未校准，可在签证类型/段落页右上角「GPS测量」中做单点校准"
+                    res.outOfLine -> "\n注意：当前距线路中线超过 50m，请核对位置"
+                    cal == null -> "\n提示：当前未校准，可在项目页「GPS」中做单点校准"
                     else -> ""
                 }
                 gpsWarning = res.outOfLine
@@ -625,7 +632,7 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                     Text("GPS 定位桩号")
                 }
             }
-            DirectionSelector(record.direction) { d -> Repo.updateRecord(recordId) { it.copy(direction = d) } }
+            DirectionSelector(record.direction, allowEmpty = true) { d -> Repo.updateRecord(recordId) { it.copy(direction = d) } }
 
             OutlinedTextField(
                 value = chainage,
@@ -644,13 +651,25 @@ fun EditRecordScreen(nav: Nav, recordId: String) {
                         chainage.isBlank() -> Text(if (chainageError) "请输入桩号" else "输入米数，自动转换为 K 桩号")
                         parsed == null -> Text("格式不正确")
                         else -> Text(
-                            "→ ${record.direction} ${Chainage.format(parsed)}" +
+                            "→ ${listOf(record.direction.trim(), Chainage.format(parsed)).filter { it.isNotEmpty() }.joinToString(" ")}" +
                                 (if (outOfRange) "（不在本段落 ${section?.title} 范围内）" else ""),
                             color = if (outOfRange) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = part,
+                onValueChange = { v ->
+                    part = v
+                    Repo.updateRecord(recordId) { it.copy(part = v.trim()) }
+                },
+                label = { Text("部位（可选）") },
+                placeholder = { Text("如 行车道 / 超车道 / 硬路肩 / 左幅桥面") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -941,6 +960,16 @@ private fun PhotoThumb(p: Photo, onClick: () -> Unit, onDelete: () -> Unit) {
                 Icon(Icons.Filled.Close, contentDescription = "删除", tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
+        if (p.uploadedBy.isNotBlank()) {
+            Text(
+                "拍摄：${p.uploadedBy}",
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color(0xAA000000)).padding(horizontal = 4.dp, vertical = 2.dp),
+                color = Color.White,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -988,7 +1017,7 @@ private fun PhotoViewer(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val upText = if (photo.uploadedBy.isNotBlank()) " · ${photo.uploadedBy}" else ""
+                val upText = if (photo.uploadedBy.isNotBlank()) " · 拍摄人：${photo.uploadedBy}" else ""
                 Text("${photo.type}照片　${fmtTime(photo.takenAt)}$upText", color = Color.White)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedButton(

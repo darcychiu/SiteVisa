@@ -27,8 +27,8 @@ jobs:
         id: ver
         run: |
           RUN_NUM=${{ github.run_number }}
-          PATCH=$((RUN_NUM > 17 ? RUN_NUM - 17 : 0))
-          echo "version=2.1.${PATCH}" >> $GITHUB_OUTPUT
+          PATCH=$((RUN_NUM > 19 ? RUN_NUM - 19 : 0))
+          echo "version=2.2.${PATCH}" >> $GITHUB_OUTPUT
 
       - name: Build release APK
         run: gradle assembleRelease --no-daemon --stacktrace

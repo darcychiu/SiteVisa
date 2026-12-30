@@ -346,9 +346,10 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
         val coreTypes = listOf("施工前", "施工中", "施工后")
         records.forEachIndexed { i, r ->
             val wdate = r.workDate.ifBlank { fmtDate(r.createdAt) }
+            val headLoc = listOf(r.direction.trim(), fmtProcessChainage(r), r.part.trim()).filter { it.isNotEmpty() }.joinToString(" ")
             body.append(
                 para(
-                    run("${i + 1}. ${r.direction} ${fmtProcessChainage(r)}", bold = true, size = 22) +
+                    run("${i + 1}. $headLoc", bold = true, size = 22) +
                         run("　（$procName · $wdate）", size = 20),
                     before = 200, after = 80, keepNext = true,
                 )
@@ -529,9 +530,10 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 if (r.quantity.isNotBlank()) "$qLabel ${r.quantity} $unit" else "",
                 r.method,
             ).filter { it.isNotBlank() }.joinToString("，")
+            val headLoc = listOf(r.direction.trim(), Chainage.display(r.chainage), r.part.trim()).filter { it.isNotEmpty() }.joinToString(" ")
             body.append(
                 para(
-                    run("${i + 1}. ${r.direction} ${Chainage.display(r.chainage)}", bold = true, size = 22) +
+                    run("${i + 1}. $headLoc", bold = true, size = 22) +
                         run("　（$extras）", size = 20),
                     before = 200, after = 80, keepNext = true,
                 )
@@ -593,7 +595,8 @@ private class DocxBuilder(private val file: File, private val knownPhotoTypes: L
                 rels.append("""<Relationship Id="$rid" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/$media"/>""")
                 val cy = imgWidthEmu * img.h / img.w
                 sb.append(para(imageRun(rid, imgWidthEmu, cy), align = "center", after = 0))
-                sb.append(para(run(fmtTime(p.takenAt), size = 15, color = "666666"), align = "center", after = 100))
+                val capText = if (p.uploadedBy.isNotBlank()) "拍摄：${p.uploadedBy} · ${fmtTime(p.takenAt)}" else fmtTime(p.takenAt)
+                sb.append(para(run(capText, size = 15, color = "666666"), align = "center", after = 100))
             }
         }
         return cell(sb.toString(), width, vAlign = "top")

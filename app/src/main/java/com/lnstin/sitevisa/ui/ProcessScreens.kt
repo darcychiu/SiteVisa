@@ -370,6 +370,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
                     r.startChainage.contains(q, ignoreCase = true) ||
                     r.endChainage.contains(q, ignoreCase = true) ||
                     fmtProcLocation(r).contains(q, ignoreCase = true) ||
+                    r.part.contains(q, ignoreCase = true) ||
                     r.workDate.contains(q, ignoreCase = true) ||
                     r.remark.contains(q, ignoreCase = true) ||
                     r.createdBy.contains(q, ignoreCase = true))
@@ -492,7 +493,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "${r.direction}  ${fmtProcLocation(r)}",
+                                    listOf(r.direction.trim(), fmtProcLocation(r), r.part.trim()).filter { it.isNotEmpty() }.joinToString("  "),
                                     Modifier.weight(1f),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
@@ -590,6 +591,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
     var direction by remember(recordId) { mutableStateOf(record.direction) }
     var startChainage by remember(recordId) { mutableStateOf(record.startChainage) }
     var endChainage by remember(recordId) { mutableStateOf(record.endChainage) }
+    var part by remember(recordId) { mutableStateOf(record.part) }
     var workDate by remember(recordId) { mutableStateOf(record.workDate) }
     var remark by remember(recordId) { mutableStateOf(record.remark) }
 
@@ -606,6 +608,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                 direction = direction,
                 startChainage = startChainage.trim(),
                 endChainage = endChainage.trim(),
+                part = part.trim(),
                 workDate = workDate.trim(),
                 remark = remark.trim(),
             )
@@ -643,18 +646,23 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
     }
 
     fun triggerGps(target: String) {
+        val eng = S36Alignment.engineFor(project?.id)
+        if (eng == null) {
+            Toast.makeText(ctx, "当前项目未配置平曲线要素，请先在「GPS」页导入预设或自定义线元", Toast.LENGTH_LONG).show()
+            return
+        }
         val cal = project?.let { Repo.calibrationOf(it.id) }
         locating = true
         LocationHelper.requestOnce(
             ctx,
             onResult = { loc ->
                 locating = false
-                val res = S36Alignment.project(loc.latitude, loc.longitude, cal)
+                val res = eng.project(loc.latitude, loc.longitude, cal)
                 val metersStr = String.format(Locale.US, "%.1f", res.chainageMeters)
                 val ch = Chainage.parse(metersStr)?.let { Chainage.format(it) } ?: metersStr
                 if (target == "start") startChainage = ch else endChainage = ch
                 if (cal == null) {
-                    Toast.makeText(ctx, "已填入未校准桩号（可在项目页「GPS测量」校准）", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, "已填入未校准桩号（可在项目页「GPS」校准）", Toast.LENGTH_SHORT).show()
                 }
             },
             onError = { msg ->
@@ -696,16 +704,8 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
             Modifier.fillMaxSize().padding(pad).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("方向", style = MaterialTheme.typography.labelLarge)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Dict.directions.forEachIndexed { idx, d ->
-                    SegmentedButton(
-                        selected = direction == d,
-                        onClick = { direction = d },
-                        shape = SegmentedButtonDefaults.itemShape(idx, Dict.directions.size),
-                    ) { Text(d) }
-                }
-            }
+            Text("方向（可选）", style = MaterialTheme.typography.labelLarge)
+            DirectionSelector(direction, allowEmpty = true) { direction = it }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -759,6 +759,15 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
             }
 
             OutlinedTextField(
+                value = part,
+                onValueChange = { part = it },
+                label = { Text("部位（可选）") },
+                placeholder = { Text("如 行车道 / 超车道 / 硬路肩 / 左幅桥面") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
                 value = workDate,
                 onValueChange = { workDate = it },
                 label = { Text("施工日期") },
@@ -807,11 +816,11 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                         ) {
                             AsyncImage(model = model, contentDescription = ph.type, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             Text(
-                                ph.type,
+                                if (ph.uploadedBy.isNotBlank()) "${ph.type}\n拍摄：${ph.uploadedBy}" else ph.type,
                                 Modifier.fillMaxWidth().background(Color(0xAA000000)).padding(horizontal = 6.dp, vertical = 2.dp),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
+                                maxLines = 2,
                             )
                         }
                     }
@@ -940,7 +949,8 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(fmtTime(ph.takenAt), Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        val shooter = if (ph.uploadedBy.isNotBlank()) " · 拍摄人：${ph.uploadedBy}" else ""
+                        Text("${fmtTime(ph.takenAt)}$shooter", Modifier.weight(1f), color = Color.White, style = MaterialTheme.typography.bodySmall)
                         if (SyncManager.canDelete(ph.uploadedBy)) {
                             TextButton(onClick = {
                                 Repo.deletePhoto(recordId, ph.id)

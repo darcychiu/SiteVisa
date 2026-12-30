@@ -5,6 +5,7 @@ import hmac
 import io
 import json
 import os
+import shutil
 import sqlite3
 import threading
 import time
@@ -105,8 +106,9 @@ def _init_db():
                     section_id TEXT NOT NULL,
                     visa_type TEXT NOT NULL DEFAULT '',
                     disease_type TEXT NOT NULL DEFAULT '',
-                    direction TEXT NOT NULL DEFAULT '上行',
+                    direction TEXT NOT NULL DEFAULT '',
                     chainage TEXT NOT NULL DEFAULT '',
+                    part TEXT NOT NULL DEFAULT '',
                     quantity TEXT NOT NULL DEFAULT '',
                     method TEXT NOT NULL DEFAULT '',
                     remark TEXT NOT NULL DEFAULT '',
@@ -121,9 +123,10 @@ def _init_db():
                     id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
                     process_name TEXT NOT NULL DEFAULT '',
-                    direction TEXT NOT NULL DEFAULT '上行',
+                    direction TEXT NOT NULL DEFAULT '',
                     start_chainage TEXT NOT NULL DEFAULT '',
                     end_chainage TEXT NOT NULL DEFAULT '',
+                    part TEXT NOT NULL DEFAULT '',
                     work_date TEXT NOT NULL DEFAULT '',
                     remark TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
@@ -158,6 +161,12 @@ def _init_db():
             p_cols = {r["name"] for r in c.execute("PRAGMA table_info(projects)").fetchall()}
             if "config_json" not in p_cols:
                 c.execute("ALTER TABLE projects ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'")
+            r_cols = {r["name"] for r in c.execute("PRAGMA table_info(records)").fetchall()}
+            if "part" not in r_cols:
+                c.execute("ALTER TABLE records ADD COLUMN part TEXT NOT NULL DEFAULT ''")
+            pr_cols = {r["name"] for r in c.execute("PRAGMA table_info(process_records)").fetchall()}
+            if "part" not in pr_cols:
+                c.execute("ALTER TABLE process_records ADD COLUMN part TEXT NOT NULL DEFAULT ''")
             c.commit()
         finally:
             c.close()
@@ -255,12 +264,52 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="ZhuJi Server", version="2.1.0", lifespan=lifespan)
+app = FastAPI(title="ZhuJi Server", version="2.2.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "2.1.0"}
+    return {"ok": True, "version": "2.2.0"}
+
+
+def _dir_size(path: str) -> tuple[int, int]:
+    total = 0
+    count = 0
+    if os.path.isdir(path):
+        for entry in os.scandir(path):
+            try:
+                if entry.is_file():
+                    total += entry.stat().st_size
+                    count += 1
+            except OSError:
+                pass
+    return count, total
+
+
+@app.get("/api/storage")
+def storage_stats(user: dict[str, Any] = Depends(current_user)):
+    photo_count, photo_bytes = _dir_size(PHOTO_DIR)
+    _, thumb_bytes = _dir_size(THUMB_DIR)
+    db_bytes = 0
+    for suffix in ("", "-wal", "-shm"):
+        fp = DB_PATH + suffix
+        if os.path.exists(fp):
+            try:
+                db_bytes += os.path.getsize(fp)
+            except OSError:
+                pass
+    app_used = photo_bytes + thumb_bytes + db_bytes
+    du = shutil.disk_usage(DATA_DIR)
+    return {
+        "photoCount": photo_count,
+        "photoBytes": photo_bytes,
+        "thumbBytes": thumb_bytes,
+        "dbBytes": db_bytes,
+        "appUsedBytes": app_used,
+        "diskTotalBytes": du.total,
+        "diskUsedBytes": du.used,
+        "diskFreeBytes": du.free,
+    }
 
 
 @app.post("/api/auth/login")
@@ -349,6 +398,7 @@ def _row_to_record(r: sqlite3.Row) -> dict[str, Any]:
         "diseaseType": r["disease_type"],
         "direction": r["direction"],
         "chainage": r["chainage"],
+        "part": r["part"] if "part" in r.keys() else "",
         "quantity": r["quantity"],
         "method": r["method"],
         "remark": r["remark"],
@@ -384,6 +434,7 @@ def _row_to_process_record(r: sqlite3.Row) -> dict[str, Any]:
         "direction": r["direction"],
         "startChainage": r["start_chainage"],
         "endChainage": r["end_chainage"],
+        "part": r["part"] if "part" in r.keys() else "",
         "workDate": r["work_date"],
         "remark": r["remark"],
         "createdAt": r["created_at"],
@@ -448,8 +499,9 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                 if del_at is not None and ex is not None and not _can_delete(ex["created_by"], user):
                     rejected.append({"type": "project", "id": pid, "reason": "仅管理员或创建人可删除项目"})
                     continue
-                if ex is None or upd_at >= ex["updated_at"]:
+                if ex is None or upd_at > ex["updated_at"]:
                     created_by = (ex["created_by"] if ex and ex["created_by"] else str(p.get("createdBy") or user["name"]))
+                    updated_by = str(p.get("updatedBy") or user["name"])
                     ex_cfg: dict[str, Any] = {}
                     if ex is not None and "config_json" in ex.keys() and ex["config_json"]:
                         try:
@@ -485,7 +537,7 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                             int(p.get("createdAt") or (ex["created_at"] if ex else now_ms)),
                             created_by,
                             upd_at,
-                            user["name"],
+                            updated_by,
                             int(del_at) if del_at is not None else None,
                             seq,
                         ),
@@ -502,8 +554,9 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                 if del_at is not None and ex is not None and not _can_delete(ex["created_by"], user):
                     rejected.append({"type": "section", "id": sid, "reason": "仅管理员或创建人可删除段落"})
                     continue
-                if ex is None or upd_at >= ex["updated_at"]:
+                if ex is None or upd_at > ex["updated_at"]:
                     created_by = (ex["created_by"] if ex and ex["created_by"] else str(s.get("createdBy") or user["name"]))
+                    updated_by = str(s.get("updatedBy") or user["name"])
                     seq = _next_seq(c)
                     c.execute(
                         """
@@ -527,14 +580,14 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                             sid,
                             str(s.get("projectId", "")),
                             str(s.get("visaType", "")),
-                            str(s.get("direction", "上行")),
+                            str(s.get("direction", "")),
                             str(s.get("startKm", "")),
                             str(s.get("endKm", "")),
                             str(s.get("remark", "")),
                             int(s.get("createdAt") or (ex["created_at"] if ex else now_ms)),
                             created_by,
                             upd_at,
-                            user["name"],
+                            updated_by,
                             int(del_at) if del_at is not None else None,
                             seq,
                         ),
@@ -551,21 +604,23 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                 if del_at is not None and ex is not None and not _can_delete(ex["created_by"], user):
                     rejected.append({"type": "record", "id": rid, "reason": "仅管理员或创建人可删除记录"})
                     continue
-                if ex is None or upd_at >= ex["updated_at"]:
+                if ex is None or upd_at > ex["updated_at"]:
                     created_by = (ex["created_by"] if ex and ex["created_by"] else str(r.get("createdBy") or user["name"]))
+                    updated_by = str(r.get("updatedBy") or user["name"])
                     seq = _next_seq(c)
                     c.execute(
                         """
                         INSERT INTO records (id, section_id, visa_type, disease_type, direction, chainage,
-                                             quantity, method, remark, created_at, created_by,
+                                             part, quantity, method, remark, created_at, created_by,
                                              updated_at, updated_by, deleted_at, seq)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             section_id=excluded.section_id,
                             visa_type=excluded.visa_type,
                             disease_type=excluded.disease_type,
                             direction=excluded.direction,
                             chainage=excluded.chainage,
+                            part=excluded.part,
                             quantity=excluded.quantity,
                             method=excluded.method,
                             remark=excluded.remark,
@@ -580,15 +635,16 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                             str(r.get("sectionId", "")),
                             str(r.get("visaType", "")),
                             str(r.get("diseaseType", "")),
-                            str(r.get("direction", "上行")),
+                            str(r.get("direction", "")),
                             str(r.get("chainage", "")),
+                            str(r.get("part", "")),
                             str(r.get("quantity", "")),
                             str(r.get("method", "")),
                             str(r.get("remark", "")),
                             int(r.get("createdAt") or (ex["created_at"] if ex else now_ms)),
                             created_by,
                             upd_at,
-                            user["name"],
+                            updated_by,
                             int(del_at) if del_at is not None else None,
                             seq,
                         ),
@@ -605,21 +661,23 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                 if del_at is not None and ex is not None and not _can_delete(ex["created_by"], user):
                     rejected.append({"type": "processRecord", "id": prid, "reason": "仅管理员或创建人可删除工序记录"})
                     continue
-                if ex is None or upd_at >= ex["updated_at"]:
+                if ex is None or upd_at > ex["updated_at"]:
                     created_by = (ex["created_by"] if ex and ex["created_by"] else str(pr.get("createdBy") or user["name"]))
+                    updated_by = str(pr.get("updatedBy") or user["name"])
                     seq = _next_seq(c)
                     c.execute(
                         """
                         INSERT INTO process_records (id, project_id, process_name, direction, start_chainage,
-                                                     end_chainage, work_date, remark, created_at, created_by,
+                                                     end_chainage, part, work_date, remark, created_at, created_by,
                                                      updated_at, updated_by, deleted_at, seq)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(id) DO UPDATE SET
                             project_id=excluded.project_id,
                             process_name=excluded.process_name,
                             direction=excluded.direction,
                             start_chainage=excluded.start_chainage,
                             end_chainage=excluded.end_chainage,
+                            part=excluded.part,
                             work_date=excluded.work_date,
                             remark=excluded.remark,
                             created_by=excluded.created_by,
@@ -632,15 +690,16 @@ async def sync_push(request: Request, user: dict[str, Any] = Depends(current_use
                             prid,
                             str(pr.get("projectId", "")),
                             str(pr.get("processName", "")),
-                            str(pr.get("direction", "上行")),
+                            str(pr.get("direction", "")),
                             str(pr.get("startChainage", "")),
                             str(pr.get("endChainage", "")),
+                            str(pr.get("part", "")),
                             str(pr.get("workDate", "")),
                             str(pr.get("remark", "")),
                             int(pr.get("createdAt") or (ex["created_at"] if ex else now_ms)),
                             created_by,
                             upd_at,
-                            str(pr.get("updatedBy") or user["name"]),
+                            updated_by,
                             int(del_at) if del_at is not None else None,
                             seq,
                         ),
