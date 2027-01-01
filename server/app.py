@@ -1072,6 +1072,30 @@ def favicon():
     return FileResponse(fp, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.get("/apple-touch-icon.png")
+def apple_touch_icon():
+    fp = os.path.join(STATIC_DIR, "apple-touch-icon.png")
+    if not os.path.exists(fp):
+        raise HTTPException(status_code=404, detail="apple-touch-icon not found")
+    return FileResponse(fp, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/manifest.json")
+def manifest_json():
+    fp = os.path.join(STATIC_DIR, "manifest.json")
+    if not os.path.exists(fp):
+        raise HTTPException(status_code=404, detail="manifest not found")
+    return FileResponse(fp, media_type="application/manifest+json; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js")
+def service_worker():
+    fp = os.path.join(STATIC_DIR, "sw.js")
+    if not os.path.exists(fp):
+        raise HTTPException(status_code=404, detail="sw not found")
+    return FileResponse(fp, media_type="application/javascript; charset=utf-8", headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
 @app.get("/")
 def web_index():
     index_path = os.path.join(STATIC_DIR, "index.html")

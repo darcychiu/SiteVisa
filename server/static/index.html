@@ -2,9 +2,16 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="筑迹" />
+<meta name="theme-color" content="#1565c0" />
 <title>筑迹 · 工程外业协作端</title>
 <link rel="icon" type="image/png" href="/favicon.png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="manifest" href="/manifest.json" />
 <style>
   :root {
     --primary: #1565c0;
@@ -91,9 +98,39 @@
   .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   .hint { font-size: 12px; color: var(--primary); margin-top: 4px; font-weight: 600; }
   .viewer-img { max-width: 100%; max-height: 68vh; display: block; margin: 0 auto; border-radius: 8px; background: #111; }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .cam-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--primary); background: var(--primary-light); color: var(--primary); font-size: 13px; font-weight: 600; cursor: pointer; }
+  .cam-btn.alt { border-color: var(--border); background: #fff; color: var(--text); }
+  .ios-banner { background: #eff6ff; border-bottom: 1px solid #bfdbfe; color: #1e3a8a; font-size: 12px; padding: 8px 14px; display: flex; align-items: center; gap: 8px; }
+  .ios-banner button { margin-left: auto; border: none; background: transparent; color: #1e40af; font-weight: 700; cursor: pointer; font-size: 13px; }
+
+  @media (max-width: 768px) {
+    .topbar { height: auto; min-height: 52px; flex-wrap: wrap; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; gap: 8px; }
+    .topbar .spacer { display: none; }
+    .topbar .btn-top { padding: 7px 10px; font-size: 12px; }
+    .pill { font-size: 11px; padding: 2px 8px; }
+    .sidebar { border-right: none; border-bottom: 1px solid var(--border); padding: 12px; gap: 10px; }
+    .sec-list { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; max-height: none; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+    .sec-item { min-width: 150px; flex-shrink: 0; }
+    .main { padding: 12px; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+    .toolbar { padding: 12px; }
+    .toolbar h2 { font-size: 16px; }
+    .field input, .field select, .field textarea { font-size: 16px; }
+    .row2 { grid-template-columns: 1fr; }
+    .modal-bg { align-items: flex-end; padding: 0; }
+    .modal { max-width: 100%; border-radius: 16px 16px 0 0; max-height: 92vh; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+    .rec-card { padding: 12px; }
+    .thumb-box { width: 88px; }
+    .thumb-box img { width: 88px; height: 72px; }
+  }
 </style>
 </head>
 <body>
+
+<div id="iosInstallBanner" class="ios-banner hidden">
+  <span>iPhone 使用提示：点 Safari 底部「分享」→「添加到主屏幕」，即可全屏像 App 一样使用</span>
+  <button onclick="dismissIosBanner()">知道了</button>
+</div>
 
 <div id="loginView" class="login-wrap">
   <div class="login-card">
@@ -845,8 +882,10 @@ window.openRecordModal = id => {
     <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:8px">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
         <strong style="font-size:13px">添加照片：</strong>
-        <select id="mPhotoType" style="padding:5px 8px;border:1px solid var(--border);border-radius:6px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
-        <input id="mPhotoFiles" type="file" accept="image/*" multiple style="font-size:12px" />
+        <select id="mPhotoType" style="padding:6px 8px;border:1px solid var(--border);border-radius:6px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+        <label class="cam-btn">拍照<input id="mPhotoCam" type="file" accept="image/*" capture="environment" style="display:none" onchange="updateFileBadge('mPhotoCam','mPhotoFiles','mPhotoPicked')" /></label>
+        <label class="cam-btn alt">选相册<input id="mPhotoFiles" type="file" accept="image/*" multiple style="display:none" onchange="updateFileBadge('mPhotoCam','mPhotoFiles','mPhotoPicked')" /></label>
+        <span id="mPhotoPicked" style="font-size:12px;color:var(--primary);font-weight:600"></span>
       </div>
       <div id="mRecPhotos" class="photo-strip">${recPhotos.map(ph => {
         const url = `/api/photos/${encodeURIComponent(ph.id)}?thumb=1&token=${encodeURIComponent(state.token)}`;
@@ -872,7 +911,7 @@ window.saveRecord = async id => {
   try {
     const now = Date.now(), ex = id ? state.records.get(id) : null;
     const rid = id || uuid();
-    const files = [...($("mPhotoFiles").files || [])];
+    const files = [...($("mPhotoCam")?.files || []), ...($("mPhotoFiles")?.files || [])];
     const pType = $("mPhotoType").value;
     const newPhotos = files.map((f, i) => ({
       id: uuid(), recordId: rid, type: pType, fileName: f.name || `photo_${i}.jpg`,
@@ -1272,10 +1311,12 @@ window.openProcessRecordModal = (id = "") => {
     </div>
     <div class="field"><label>部位（可选）</label><input id="mpPart" value="${esc(ex?.part || "")}" placeholder="如 行车道 / 超车道 / 硬路肩 / 左幅桥面" /></div>
     <div class="field"><label>备注</label><textarea id="mpRemark" placeholder="施工情况、材料或部位说明">${esc(ex?.remark || "")}</textarea></div>
-    <div class="field"><label>上传工序照片（可选，支持多选）</label>
-      <div style="display:flex;gap:8px;align-items:center">
-        <select id="mpPhType" style="width:140px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
-        <input id="mpPhFiles" type="file" accept="image/*" multiple style="flex:1" />
+    <div class="field"><label>上传工序照片（可选，支持直接拍照或相册多选）</label>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <select id="mpPhType" style="width:130px">${pTypes.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+        <label class="cam-btn">拍照<input id="mpPhCam" type="file" accept="image/*" capture="environment" style="display:none" onchange="updateFileBadge('mpPhCam','mpPhFiles','mpPhPicked')" /></label>
+        <label class="cam-btn alt">选相册<input id="mpPhFiles" type="file" accept="image/*" multiple style="display:none" onchange="updateFileBadge('mpPhCam','mpPhFiles','mpPhPicked')" /></label>
+        <span id="mpPhPicked" style="font-size:12px;color:var(--primary);font-weight:600"></span>
       </div>
     </div>
     <div class="modal-foot">
@@ -1290,7 +1331,7 @@ window.saveProcessRecord = async id => {
     const now = Date.now();
     const recId = id || uuid();
     const ex = id ? state.processRecords.get(id) : null;
-    const files = [...($("mpPhFiles").files || [])];
+    const files = [...($("mpPhCam")?.files || []), ...($("mpPhFiles")?.files || [])];
     const phType = $("mpPhType").value;
     const newPhotos = files.map((f, i) => ({
       id: uuid(), recordId: recId, type: phType, fileName: f.name || "photo.jpg",
@@ -1608,6 +1649,28 @@ window.editDiseaseMethodsTemplate = async (disease, backVt) => {
   await saveDictsUpdate({ ...state.dicts, methodsByDisease: mbd });
   openTemplateLibraryModal(backVt);
 };
+
+window.updateFileBadge = (camId, fileId, outId) => {
+  const n = (($(camId)?.files?.length) || 0) + (($(fileId)?.files?.length) || 0);
+  const el = $(outId);
+  if (el) el.textContent = n > 0 ? `已选 ${n} 张` : "";
+};
+
+window.dismissIosBanner = () => {
+  localStorage.setItem("zj_hide_ios_tip", "1");
+  $("iosInstallBanner")?.classList.add("hidden");
+};
+
+(function initPwa() {
+  const isIos = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  const isStandalone = window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+  if (isIos && !isStandalone && localStorage.getItem("zj_hide_ios_tip") !== "1") {
+    $("iosInstallBanner")?.classList.remove("hidden");
+  }
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+})();
 
 if (state.token) showApp();
 </script>

@@ -1,0 +1,23 @@
+{
+  "name": "筑迹 · 工程外业协作端",
+  "short_name": "筑迹",
+  "description": "面向工程外业现场的病害签证、工序留痕与实时协作工具",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4f7fc",
+  "theme_color": "#1565c0",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
