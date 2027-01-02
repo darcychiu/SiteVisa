@@ -172,8 +172,8 @@ object Repo {
     }
 
     private fun migratePhotoTypeName(t: String): String = when (t) {
-        "铣刨前" -> "处置前"
-        "铣刨后" -> "处置"
+        "铣刨前", "处治前" -> "处置前"
+        "铣刨后", "处治" -> "处置"
         else -> t
     }
 

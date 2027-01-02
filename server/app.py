@@ -167,10 +167,10 @@ def _init_db():
             pr_cols = {r["name"] for r in c.execute("PRAGMA table_info(process_records)").fetchall()}
             if "part" not in pr_cols:
                 c.execute("ALTER TABLE process_records ADD COLUMN part TEXT NOT NULL DEFAULT ''")
-            # 迁移旧照片标签：铣刨前 -> 处置前，铣刨后 -> 处置
+            # 迁移旧照片标签：铣刨前/处治前 -> 处置前，铣刨后/处治 -> 处置
             now_mig = int(time.time() * 1000)
-            mig_p1 = c.execute("SELECT id FROM photos WHERE type='铣刨前'").fetchall()
-            mig_p2 = c.execute("SELECT id FROM photos WHERE type='铣刨后'").fetchall()
+            mig_p1 = c.execute("SELECT id FROM photos WHERE type IN ('铣刨前', '处治前')").fetchall()
+            mig_p2 = c.execute("SELECT id FROM photos WHERE type IN ('铣刨后', '处治')").fetchall()
             if mig_p1 or mig_p2:
                 seq_mig = int(c.execute("SELECT val FROM meta WHERE key='seq'").fetchone()["val"])
                 for row_p in mig_p1:
@@ -185,9 +185,9 @@ def _init_db():
                 try:
                     dicts_obj = json.loads(cfg_row["value_json"])
                     pt = dicts_obj.get("photoTypes")
-                    if isinstance(pt, list) and any(x in ("铣刨前", "铣刨后") for x in pt):
+                    if isinstance(pt, list) and any(x in ("铣刨前", "铣刨后", "处治前", "处治") for x in pt):
                         new_pt = list(dict.fromkeys(
-                            "处置前" if x == "铣刨前" else ("处置" if x == "铣刨后" else x)
+                            "处置前" if x in ("铣刨前", "处治前") else ("处置" if x in ("铣刨后", "处治") else x)
                             for x in pt
                         ))
                         dicts_obj["photoTypes"] = new_pt
