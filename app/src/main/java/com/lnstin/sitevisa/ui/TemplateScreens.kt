@@ -151,7 +151,7 @@ fun ProjectTypePickerScreen(
                 actions = {
                     TextButton(
                         onClick = { nav.go(Screen.TemplateLibrary(tab)) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1565C0)),
                     ) { Text("管理模板库") }
                 },
             )
@@ -355,11 +355,11 @@ fun TemplateLibraryScreen(nav: Nav, initialTab: Int = 0) {
                     IconButton(onClick = {
                         if (tab == 0) manageVisaPhotoTypes = true else manageProcPhotoTypes = true
                     }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "照片类型模板", tint = Color.White)
+                        Icon(Icons.Filled.Settings, contentDescription = "照片类型模板", tint = Color(0xFF1E293B))
                     }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White)
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color(0xFF1E293B))
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             if (tab == 0) {

@@ -97,9 +97,12 @@ object Repo {
             }
             val rawRecords = (d.records ?: emptyList()).map { r ->
                 val phs = (r.photos ?: emptyList()).map { ph ->
+                    val newT = migratePhotoTypeName(ph.type)
                     ph.copy(
+                        type = newT,
                         uploadedBy = ph.uploadedBy.orEmpty(),
                         updatedAt = if (ph.updatedAt > 0L) ph.updatedAt else ph.takenAt,
+                        dirty = ph.dirty || (newT != ph.type),
                     )
                 }
                 r.copy(
@@ -153,7 +156,7 @@ object Repo {
                 visaTypes = mergedVisaTypes,
                 diseasesByVisaType = mergedDiseases,
                 diseaseSpecs = d.diseaseSpecs ?: emptyMap(),
-                photoTypes = if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes,
+                photoTypes = migratePhotoTypes(if (pTypes.isEmpty()) Dict.defaultPhotoTypes else pTypes).ifEmpty { Dict.defaultPhotoTypes },
                 methodsByDisease = d.methodsByDisease ?: emptyMap(),
                 processTypes = procTypes,
                 processPhotoTypes = procPhotoTypes,
@@ -167,6 +170,15 @@ object Repo {
             AppData()
         }
     }
+
+    private fun migratePhotoTypeName(t: String): String = when (t) {
+        "铣刨前" -> "处置前"
+        "铣刨后" -> "处置"
+        else -> t
+    }
+
+    private fun migratePhotoTypes(list: List<String>): List<String> =
+        list.map { migratePhotoTypeName(it) }.filter { it.isNotBlank() }.distinct()
 
     private fun save() {
         val tmp = File(dataFile.parentFile, "data.json.tmp")
@@ -1369,7 +1381,7 @@ object Repo {
                         unit = vm["unit"]?.toString() ?: "㎡",
                     )
                 }?.toMap()
-                val pt = (remoteDicts["photoTypes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }
+                val pt = (remoteDicts["photoTypes"] as? List<*>)?.mapNotNull { it?.toString() }?.filter { it.isNotBlank() }?.let { migratePhotoTypes(it) }
                 @Suppress("UNCHECKED_CAST")
                 val mbd = (remoteDicts["methodsByDisease"] as? Map<*, *>)?.mapNotNull { (k, v) ->
                     val ks = k?.toString() ?: return@mapNotNull null

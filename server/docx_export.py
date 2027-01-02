@@ -11,7 +11,7 @@ from docx.shared import Cm, Pt, RGBColor
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_ALIGN_VERTICAL
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-CORE_PHOTO_TYPES = ["铣刨前", "铣刨后", "处置"]
+CORE_PHOTO_TYPES = ["处置前", "处置"]
 
 DEFAULT_UNITS = {
     "路面裂缝": "m",

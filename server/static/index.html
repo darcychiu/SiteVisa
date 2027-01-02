@@ -16,13 +16,14 @@
   :root {
     --primary: #1565c0;
     --primary-light: #e8f0fe;
-    --bg: #f4f6f9;
+    --ink: #1e293b;
+    --bg: #f5f7fa;
     --card: #ffffff;
-    --border: #dfe4ec;
-    --text: #1f2937;
-    --muted: #6b7280;
-    --danger: #c62828;
-    --ok: #2e7d32;
+    --border: #e2e8f0;
+    --text: #0f172a;
+    --muted: #64748b;
+    --danger: #dc2626;
+    --ok: #0f766e;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--text); }
@@ -48,14 +49,14 @@
   .err { color: var(--danger); font-size: 13px; margin-top: 8px; }
 
   /* App Shell */
-  .topbar { height: 54px; background: var(--primary); color: #fff; display: flex; align-items: center; padding: 0 18px; gap: 14px; position: sticky; top: 0; z-index: 20; }
-  .topbar .brand { font-size: 17px; font-weight: 700; }
+  .topbar { height: 56px; background: rgba(255,255,255,.94); backdrop-filter: blur(10px); color: var(--text); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 18px; gap: 12px; position: sticky; top: 0; z-index: 20; }
+  .topbar .brand { font-size: 17px; font-weight: 800; color: var(--ink); letter-spacing: -.01em; }
   .topbar .spacer { flex: 1; }
-  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.18); }
-  .pill.live { background: #2e7d32; }
-  .pill.admin { background: #ffb300; color: #111; font-weight: 700; }
-  .topbar .btn-top { background: rgba(255,255,255,.16); color: #fff; border: none; border-radius: 6px; padding: 6px 11px; cursor: pointer; font-size: 12px; }
-  .topbar .btn-top:hover { background: rgba(255,255,255,.28); }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: #f1f5f9; color: var(--muted); border: 1px solid var(--border); }
+  .pill.live { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+  .pill.admin { background: #fef3c7; color: #92400e; border-color: #fde68a; font-weight: 700; }
+  .topbar .btn-top { background: #f1f5f9; color: var(--ink); border: 1px solid var(--border); border-radius: 8px; padding: 6px 11px; cursor: pointer; font-size: 12px; font-weight: 600; }
+  .topbar .btn-top:hover { background: #e2e8f0; }
 
   .layout { display: grid; grid-template-columns: 310px 1fr; min-height: calc(100vh - 54px); }
   @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
@@ -247,7 +248,7 @@ const DEFAULT_DISEASES = {
   "路基与排水病害处置": ["边坡滑塌/水毁","边沟/排水沟破损","路肩/路缘石损坏","挡土墙/护面墙病害"],
   "交安及附属设施处置": ["波形护栏损坏","标线磨损/缺失","交通标志/轮廓标损坏","防眩板/隔离栅损坏","声屏障损坏"],
 };
-const DEFAULT_PHOTO_TYPES = ["铣刨前", "铣刨后", "处置", "举牌确认", "其他"];
+const DEFAULT_PHOTO_TYPES = ["处置前", "处置", "举牌确认", "其他"];
 const DEFAULT_PROCESSES = [
   "沥青路面铣刨", "透层/粘层/封层洒布", "沥青下面层摊铺碾压", "沥青中面层摊铺碾压", "沥青上面层摊铺碾压",
   "沥青冷再生/热再生", "微表处/超薄磨耗层", "路面灌缝/贴缝", "桥面防水粘结层施工",
@@ -588,9 +589,12 @@ $("pickProjTypesBtn").onclick = () => {
 };
 
 function renderAll() {
-  $("modeVisaBtn").style.background = state.mode === "visa" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
-  $("modeProcBtn").style.background = state.mode === "process" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
-  $("modeRecentBtn").style.background = state.mode === "recent" ? "rgba(255,255,255,.28)" : "rgba(255,255,255,.12)";
+  $("modeVisaBtn").style.background = state.mode === "visa" ? "#1e293b" : "#f1f5f9";
+  $("modeVisaBtn").style.color = state.mode === "visa" ? "#fff" : "#1e293b";
+  $("modeProcBtn").style.background = state.mode === "process" ? "#1e293b" : "#f1f5f9";
+  $("modeProcBtn").style.color = state.mode === "process" ? "#fff" : "#1e293b";
+  $("modeRecentBtn").style.background = state.mode === "recent" ? "#1e293b" : "#f1f5f9";
+  $("modeRecentBtn").style.color = state.mode === "recent" ? "#fff" : "#1e293b";
   $("visaSidebarBlock").classList.toggle("hidden", state.mode !== "visa");
   $("procSidebarBlock").classList.toggle("hidden", state.mode !== "process");
   const projects = [...state.projects.values()].filter(p => !p.deletedAt).sort((a,b) => a.createdAt - b.createdAt);

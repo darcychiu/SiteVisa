@@ -178,7 +178,7 @@ fun SectionRecordsScreen(nav: Nav, sectionId: String, visaType: String, initialD
                 actions = {
                     TextButton(
                         onClick = { nav.go(Screen.ProjectTypePicker(project.id, 0)) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1565C0)),
                     ) { Text("选取病害") }
                     if (allRecs.isNotEmpty()) {
                         TextButton(
@@ -187,7 +187,7 @@ fun SectionRecordsScreen(nav: Nav, sectionId: String, visaType: String, initialD
                                 else showMultiExport = true
                             },
                             enabled = !exporting,
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                         ) { Text("导出Word") }
                     }
                 },

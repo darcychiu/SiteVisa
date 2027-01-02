@@ -192,8 +192,8 @@ object Dict {
         "交安及附属设施处置",
     )
     val commonUnits = listOf("㎡", "m", "m³", "处", "块", "个", "套")
-    val corePhotoTypes = listOf("铣刨前", "铣刨后", "处置")
-    val defaultPhotoTypes = listOf("铣刨前", "铣刨后", "处置", "举牌确认", "其他")
+    val corePhotoTypes = listOf("处置前", "处置")
+    val defaultPhotoTypes = listOf("处置前", "处置", "举牌确认", "其他")
     val defaultProcessPhotoTypes = listOf("施工前", "施工中", "施工后", "检测", "举牌")
     val defaultProcesses = listOf(
         "沥青路面铣刨",

@@ -106,8 +106,19 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = lightColorScheme(
             primary = Color(0xFF1565C0),
-            secondary = Color(0xFF00897B),
-            primaryContainer = Color(0xFFD6E4FF),
+            onPrimary = Color.White,
+            secondary = Color(0xFF0F766E),
+            onSecondary = Color.White,
+            primaryContainer = Color(0xFFE8F0FE),
+            onPrimaryContainer = Color(0xFF1565C0),
+            background = Color(0xFFF5F7FA),
+            onBackground = Color(0xFF0F172A),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF0F172A),
+            surfaceVariant = Color(0xFFF1F5F9),
+            onSurfaceVariant = Color(0xFF64748B),
+            outline = Color(0xFFE2E8F0),
+            outlineVariant = Color(0xFFE2E8F0),
         ),
         content = content,
     )

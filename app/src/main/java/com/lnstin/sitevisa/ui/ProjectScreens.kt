@@ -8,6 +8,7 @@ import android.location.LocationManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -22,17 +23,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
@@ -164,11 +170,11 @@ fun ProjectsScreen(nav: Nav) {
                 actions = {
                     TextButton(
                         onClick = { nav.go(Screen.TemplateLibrary()) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                     ) { Text("模板库") }
                     TextButton(
                         onClick = { nav.go(Screen.SyncSettings) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1565C0)),
                     ) {
                         Icon(Icons.Filled.Person, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
@@ -177,7 +183,7 @@ fun ProjectsScreen(nav: Nav) {
                     TextButton(
                         onClick = { manualCheckUpdate() },
                         enabled = !checkingUpdate,
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
@@ -446,6 +452,7 @@ fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
 
     var tab by remember(projectId) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var showProjectSwitcher by remember { mutableStateOf(false) }
+    var showQuickCapture by remember { mutableStateOf(false) }
     var addingProject by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
@@ -492,11 +499,11 @@ fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
                 actions = {
                     TextButton(
                         onClick = { showProjectSwitcher = true },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1565C0)),
                     ) { Text("切换项目") }
                     TextButton(
                         onClick = { nav.go(Screen.GpsTools(projectId)) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                     ) {
                         Icon(Icons.Filled.LocationOn, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
@@ -504,7 +511,7 @@ fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
                     }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White)
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color(0xFF1E293B))
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
@@ -546,6 +553,73 @@ fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
                     }
                 },
             )
+        },
+        bottomBar = {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color.White,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        val navItemColor: (Boolean) -> Color = { active ->
+                            if (active) Color(0xFF1565C0) else Color(0xFF64748B)
+                        }
+                        @Composable
+                        fun DockTab(label: String, active: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(if (active) Color(0xFFE8F0FE) else Color.Transparent)
+                                    .clickable(onClick = onClick)
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(icon, contentDescription = label, tint = navItemColor(active), modifier = Modifier.size(20.dp))
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = navItemColor(active),
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        DockTab("签证", tab == 0, Icons.Filled.Edit) { tab = 0 }
+                        DockTab("工序", tab == 1, Icons.Filled.Build) { tab = 1 }
+                        Box(
+                            Modifier
+                                .padding(horizontal = 6.dp)
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF1E293B))
+                                .clickable { showQuickCapture = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "速拍", tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                        DockTab("动态", tab == 2, Icons.Filled.DateRange) { tab = 2 }
+                        DockTab("同步", false, Icons.Filled.Refresh) { nav.go(Screen.SyncSettings) }
+                    }
+                }
+            }
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
@@ -846,6 +920,43 @@ fun ProjectWorkspaceScreen(nav: Nav, projectId: String, initialTab: Int = 0) {
         }
     }
 
+    if (showQuickCapture) {
+        AlertDialog(
+            onDismissRequest = { showQuickCapture = false },
+            title = { Text("快速采集") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "选择要录入的现场记录类型：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            showQuickCapture = false
+                            val firstVisa = visaItems.firstOrNull()
+                            if (firstVisa != null) nav.go(Screen.Sections(projectId, firstVisa))
+                            else nav.go(Screen.ProjectTypePicker(projectId, 0))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("拍现场签证 / 病害记录") }
+                    OutlinedButton(
+                        onClick = {
+                            showQuickCapture = false
+                            val firstProc = procItems.firstOrNull()
+                            if (firstProc != null) nav.go(Screen.ProcessRecords(projectId, firstProc))
+                            else nav.go(Screen.ProjectTypePicker(projectId, 1))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("拍施工工序留痕照片") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQuickCapture = false }) { Text("取消") }
+            },
+        )
+    }
+
     if (showProjectSwitcher) {
         val projects = Repo.activeProjects()
         AlertDialog(
@@ -999,7 +1110,7 @@ fun SectionsScreen(nav: Nav, projectId: String, visaType: String) {
                 actions = {
                     TextButton(
                         onClick = { nav.go(Screen.GpsTools(projectId)) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1565C0)),
                     ) {
                         Icon(Icons.Filled.LocationOn, contentDescription = null)
                         Spacer(Modifier.width(2.dp))
@@ -1511,16 +1622,16 @@ fun DiseasesScreen(nav: Nav, sectionId: String, visaType: String) {
                         onClick = { sorting = true },
                         enabled = dictDiseases.size > 1,
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = Color.White,
-                            disabledContentColor = Color.White.copy(alpha = 0.5f),
+                            contentColor = Color(0xFF1E293B),
+                            disabledContentColor = Color(0xFF1E293B).copy(alpha = 0.4f),
                         ),
                     ) { Text("排序") }
                     TextButton(
                         onClick = { showMultiExport = true },
                         enabled = totalInSection > 0 && !exporting,
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = Color.White,
-                            disabledContentColor = Color.White.copy(alpha = 0.5f),
+                            contentColor = Color(0xFF1565C0),
+                            disabledContentColor = Color(0xFF1565C0).copy(alpha = 0.4f),
                         ),
                     ) { Text("汇总Word") }
                 },

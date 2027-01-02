@@ -167,6 +167,38 @@ def _init_db():
             pr_cols = {r["name"] for r in c.execute("PRAGMA table_info(process_records)").fetchall()}
             if "part" not in pr_cols:
                 c.execute("ALTER TABLE process_records ADD COLUMN part TEXT NOT NULL DEFAULT ''")
+            # 迁移旧照片标签：铣刨前 -> 处置前，铣刨后 -> 处置
+            now_mig = int(time.time() * 1000)
+            mig_p1 = c.execute("SELECT id FROM photos WHERE type='铣刨前'").fetchall()
+            mig_p2 = c.execute("SELECT id FROM photos WHERE type='铣刨后'").fetchall()
+            if mig_p1 or mig_p2:
+                seq_mig = int(c.execute("SELECT val FROM meta WHERE key='seq'").fetchone()["val"])
+                for row_p in mig_p1:
+                    seq_mig += 1
+                    c.execute("UPDATE photos SET type='处置前', updated_at=?, seq=? WHERE id=?", (now_mig, seq_mig, row_p["id"]))
+                for row_p in mig_p2:
+                    seq_mig += 1
+                    c.execute("UPDATE photos SET type='处置', updated_at=?, seq=? WHERE id=?", (now_mig, seq_mig, row_p["id"]))
+                c.execute("INSERT OR REPLACE INTO meta (key, val) VALUES ('seq', ?)", (str(seq_mig),))
+            cfg_row = c.execute("SELECT value_json FROM shared_config WHERE key='dicts'").fetchone()
+            if cfg_row:
+                try:
+                    dicts_obj = json.loads(cfg_row["value_json"])
+                    pt = dicts_obj.get("photoTypes")
+                    if isinstance(pt, list) and any(x in ("铣刨前", "铣刨后") for x in pt):
+                        new_pt = list(dict.fromkeys(
+                            "处置前" if x == "铣刨前" else ("处置" if x == "铣刨后" else x)
+                            for x in pt
+                        ))
+                        dicts_obj["photoTypes"] = new_pt
+                        seq_mig = int(c.execute("SELECT val FROM meta WHERE key='seq'").fetchone()["val"]) + 1
+                        c.execute("INSERT OR REPLACE INTO meta (key, val) VALUES ('seq', ?)", (str(seq_mig),))
+                        c.execute(
+                            "UPDATE shared_config SET value_json=?, updated_at=?, seq=? WHERE key='dicts'",
+                            (json.dumps(dicts_obj, ensure_ascii=False), now_mig, seq_mig),
+                        )
+                except Exception:
+                    pass
             c.commit()
         finally:
             c.close()
@@ -264,12 +296,12 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="ZhuJi Server", version="2.2.0", lifespan=lifespan)
+app = FastAPI(title="ZhuJi Server", version="2.3.0", lifespan=lifespan)
 
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "2.2.0"}
+    return {"ok": True, "version": "2.3.0"}
 
 
 def _dir_size(path: str) -> tuple[int, int]:
@@ -887,7 +919,7 @@ async def export_docx(request: Request, user: dict[str, Any] = Depends(current_u
 
         cfg_row = c.execute("SELECT value_json FROM shared_config WHERE key='dicts'").fetchone()
         dicts = json.loads(cfg_row["value_json"]) if cfg_row else {}
-        known_photo_types = dicts.get("photoTypes") or ["铣刨前", "铣刨后", "处置", "举牌确认", "其他"]
+        known_photo_types = dicts.get("photoTypes") or ["处置前", "处置", "举牌确认", "其他"]
         disease_specs = dicts.get("diseaseSpecs") or {}
         dict_diseases = (dicts.get("diseasesByVisaType") or {}).get(visa_type) or []
 

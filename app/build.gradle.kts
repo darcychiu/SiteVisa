@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 19
-val patchNum = (runNum - 19).coerceAtLeast(0)
+val runNum = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 21
+val patchNum = (runNum - 21).coerceAtLeast(0)
 
 android {
     namespace = "com.lnstin.sitevisa"
@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 200 + runNum
-        versionName = "2.2.$patchNum"
+        versionName = "2.3.$patchNum"
     }
 
     signingConfigs {

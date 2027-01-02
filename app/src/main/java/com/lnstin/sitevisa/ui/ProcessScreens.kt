@@ -151,16 +151,16 @@ fun ProcessesScreen(nav: Nav, projectId: String) {
                     if (allRecs.isNotEmpty()) {
                         TextButton(
                             onClick = { showMultiExport = true },
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                         ) { Text("导出Word") }
                     }
                     TextButton(
                         onClick = { sortMode = !sortMode },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                     ) { Text(if (sortMode) "完成" else "排序") }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color.White)
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = Color(0xFF1E293B))
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
@@ -410,7 +410,7 @@ fun ProcessRecordsScreen(nav: Nav, projectId: String, processName: String) {
                                     }
                                 }
                             },
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                         ) { Text(if (exporting) "导出中…" else "导出Word") }
                     }
                 },
@@ -694,7 +694,7 @@ fun EditProcessRecordScreen(nav: Nav, recordId: String) {
                 actions = {
                     TextButton(
                         onClick = { saveAndBack() },
-                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFF1E293B)),
                     ) { Text("保存") }
                 },
             )
